@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="cs">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Taxi dispečink</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <p class="brand">TAXI / DISPEČINK</p>
+      <h1>Taxi dispečink</h1>
+      <nav aria-label="Hlavní navigace">
+        <a href="#objednavka" aria-current="page">Objednat jízdu</a>
+        <a href="#dispecink">Řidiči a majitel</a>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <section id="objednavka" class="panel">
+      <h2>Objednat jízdu</h2>
+      <p>Zadejte trasu, čas vyzvednutí a kontakt. Časy zadávejte v místním čase svého zařízení.</p>
+      <form id="booking">
+        <label>Jméno <input name="customer" autocomplete="name" maxlength="100" required></label>
+        <label>Telefon <input type="tel" name="phone" autocomplete="tel" maxlength="25" required></label>
+        <label>Místo vyzvednutí <input name="pickup" maxlength="200" required></label>
+        <label>Cíl jízdy <input name="destination" maxlength="200" required></label>
+        <label>Čas vyzvednutí <input type="datetime-local" name="pickupAt" required></label>
+        <div class="actions"><button type="submit">Odeslat objednávku</button></div>
+      </form>
+      <p class="message" id="booking-status" role="status"></p>
+    </section>
+
+    <section id="dispecink" class="panel" hidden>
+      <div id="signin" hidden>
+        <h2>Přihlášení do dispečinku</h2>
+        <p>Při místním spuštění najdete přístupové údaje v terminálu. Pro online verzi vám je poskytne správce.</p>
+        <form id="login">
+          <label>Uživatelské jméno <input name="username" autocomplete="username" required></label>
+          <label>Přístupový kód <input type="password" name="code" autocomplete="current-password" required></label>
+          <div class="actions"><button type="submit">Přihlásit se</button></div>
+        </form>
+      </div>
+
+      <div id="account" class="account" hidden>
+        <strong id="account-name"></strong>
+        <button type="button" class="secondary" id="logout">Odhlásit se</button>
+      </div>
+      <p class="message" id="account-status" role="status"></p>
+
+      <div id="driver" hidden>
+        <h2>Plánování směn</h2>
+        <p>Časy zadávejte v místním čase svého zařízení.</p>
+        <form id="shift">
+          <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
+          <label>Konec směny <input type="datetime-local" name="endAt" required></label>
+          <div class="actions"><button type="submit">Přidat směnu</button></div>
+        </form>
+        <h3>Moje směny</h3>
+        <p class="message" id="shift-status" role="status"></p>
+        <ul id="shift-list" class="shift-list"></ul>
+      </div>
+
+      <div id="owner" hidden>
+        <div class="account">
+          <h2>Všechny rezervace</h2>
+          <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
+        </div>
+        <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
+        <p class="message" id="owner-status" role="status"></p>
+        <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
+          <table>
+            <thead>
+              <tr><th scope="col">Č.</th><th scope="col">Vyzvednutí</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th></tr>
+            </thead>
+            <tbody id="booking-list"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+    <footer>Zkušební verze · Používejte pouze testovací údaje.</footer>
+  </main>
+</body>
+</html>
