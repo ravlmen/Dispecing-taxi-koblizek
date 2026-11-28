@@ -23,6 +23,15 @@ export function openStore(filename) {
       end_at TEXT NOT NULL CHECK (end_at > start_at)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS shifts_driver_start ON shifts (driver, start_at);
+    CREATE TABLE IF NOT EXISTS day_availability (
+      driver TEXT NOT NULL,
+      day TEXT NOT NULL,
+      start_at TEXT NOT NULL,
+      end_at TEXT NOT NULL,
+      mode TEXT NOT NULL,
+      ranges TEXT NOT NULL,
+      PRIMARY KEY (day, driver)
+    ) STRICT;
     CREATE INDEX IF NOT EXISTS bookings_pickup ON bookings (pickup_at, id);
 
     CREATE TABLE IF NOT EXISTS drivers (
@@ -117,6 +126,12 @@ export function openStore(filename) {
   `);
   const deleteShift = db.prepare('DELETE FROM shifts WHERE id = ?');
   const insertShift = db.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
+  const savedAvailability = db.prepare('SELECT driver, mode, ranges FROM day_availability WHERE day = ?');
+  const saveAvailability = db.prepare(`
+    INSERT INTO day_availability (driver, day, start_at, end_at, mode, ranges) VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(day, driver) DO UPDATE SET mode = excluded.mode, ranges = excluded.ranges
+  `);
+  const clearAvailability = db.prepare('DELETE FROM day_availability WHERE driver = ? AND start_at < ? AND end_at > ?');
   const uncoveredBooking = db.prepare(`
     SELECT b.id FROM bookings AS b
     WHERE b.driver = ? AND COALESCE(b.busy_from, b.pickup_at) < ? AND b.end_at > ?
@@ -133,10 +148,23 @@ export function openStore(filename) {
         SELECT 1 FROM bookings AS b
         WHERE b.driver = shifts.driver AND COALESCE(b.busy_from, b.pickup_at) < shifts.end_at AND b.end_at > shifts.start_at
       )
+    RETURNING start_at AS startAt, end_at AS endAt
   `);
   const driver = db.prepare('SELECT username, name, digest FROM drivers WHERE username = ?');
   const drivers = db.prepare('SELECT username, name FROM drivers ORDER BY name, username');
   const addDriver = db.prepare('INSERT INTO drivers VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING username, name');
+
+  function write(action) {
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const result = action();
+      db.exec(result === false ? 'ROLLBACK' : 'COMMIT');
+      return result;
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
 
   return {
     available: (start, end, legacy, allowed = null) => available.get({ start, end, legacy, allowed }).free === 1,
@@ -156,10 +184,15 @@ export function openStore(filename) {
     addDriver: (username, name, digest) => addDriver.get(username, name, digest),
     shifts: (driver) => shifts.all(driver),
     dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),
-    addShift: (driver, start, end) => addShift.get(driver, start, end, driver, end, start),
-    replaceDayShifts(driver, start, end, intervals) {
-      db.exec('BEGIN IMMEDIATE');
-      try {
+    dayAvailability: (day) => new Map(savedAvailability.all(day).map(({ driver, mode, ranges }) =>
+      [driver, { mode, ranges: JSON.parse(ranges) }])),
+    addShift: (driver, start, end) => write(() => {
+      const shift = addShift.get(driver, start, end, driver, end, start);
+      if (shift) clearAvailability.run(driver, end, start);
+      return shift;
+    }),
+    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }) {
+      return write(() => {
         const existing = touchingShifts.all(driver, end, start);
         const next = [...intervals];
         for (const shift of existing) {
@@ -182,21 +215,19 @@ export function openStore(filename) {
         for (const shift of existing) {
           if (!merged.some((interval) => sameRange(shift, interval))) deleteShift.run(shift.id);
         }
-        if (uncoveredBooking.get(driver, end, start)) {
-          db.exec('ROLLBACK');
-          return false;
-        }
-        db.exec('COMMIT');
+        if (uncoveredBooking.get(driver, end, start)) return false;
+        saveAvailability.run(driver, day, dayStart, end, mode, JSON.stringify(ranges));
         return true;
-      } catch (error) {
-        db.exec('ROLLBACK');
-        throw error;
+      });
+    },
+    removeShift: (id, driver, now) => write(() => {
+      const shift = removeShift.get(id, driver, now);
+      if (shift) {
+        clearAvailability.run(driver, shift.endAt, shift.startAt);
+        return 'removed';
       }
-    },
-    removeShift: (id, driver, now) => {
-      if (removeShift.run(id, driver, now).changes === 1) return 'removed';
       return getFutureShift.get(id, driver, now) ? 'booked' : 'missing';
-    },
+    }),
     close: () => db.close(),
   };
 }

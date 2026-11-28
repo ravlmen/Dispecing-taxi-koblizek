@@ -296,6 +296,53 @@ test('editing today preserves elapsed shifts and rejects edits to a past day', a
   assert.equal(shift.endAt, cutoff);
 });
 
+test('daily choices remain separate by driver and date, survive reopening, and appear for the owner', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-day-availability-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const date = tomorrow();
+  const next = shiftDay(date);
+  const breaks = { mode: 'unavailable', ranges: [{ from: '14:00', to: '15:00' }] };
+  const off = { mode: 'off', ranges: [] };
+  try {
+    const first = await listen(t, filename);
+    try {
+      const cookie = await first.login('driver1');
+      for (const [day, availability] of [[date, breaks], [next, off]]) {
+        assert.equal((await first.request('/api/driver-calendar', {
+          method: 'PUT', cookie, body: { date: day, ...availability },
+        })).status, 204);
+      }
+    } finally {
+      await first.close();
+    }
+
+    const second = await listen(t, filename);
+    try {
+      const driver = await second.login('driver1');
+      const other = await second.login('driver2');
+      const owner = await second.login('owner');
+      const day = async (date, cookie) =>
+        (await second.request(`/api/driver-calendar?date=${date}`, { cookie })).json();
+      assert.deepEqual((await day(date, driver)).availability, breaks);
+      assert.deepEqual((await day(next, driver)).availability, off);
+      assert.deepEqual((await day(next, driver)).shifts, []);
+      assert.equal((await day(next, other)).availability, null);
+      const { drivers } = await (await second.request(`/api/owner-calendar?date=${next}`, { cookie: owner })).json();
+      assert.deepEqual(drivers.find(({ username }) => username === 'driver1').availability, off);
+      const startAt = addMinutes(slotsOn(next)[0], 600);
+      assert.equal((await second.request('/api/shifts', {
+        method: 'POST', cookie: driver, body: { startAt, endAt: addMinutes(startAt, 60) },
+      })).status, 201);
+      assert.equal((await day(next, driver)).availability, null);
+      assert.deepEqual((await day(date, driver)).availability, breaks);
+    } finally {
+      await second.close();
+    }
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 test('integrated reservations block the driver from departure through return to base', async (t) => {
   const integrationKey = 'test-secret';
   let now = new Date().toISOString();

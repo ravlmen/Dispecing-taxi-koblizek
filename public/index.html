@@ -63,12 +63,14 @@
           <label>Den v kalendáři <input type="date" id="driver-day" required></label>
           <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
         </div>
+        <p id="saved-day-availability" role="status"></p>
         <form id="day-availability" class="day-availability" hidden>
           <h3>Dostupnost ve vybraný den</h3>
           <label>Režim dostupnosti
             <select id="day-availability-mode">
               <option value="available">Můžu jen v zadaných časech</option>
               <option value="all-day">Můžu celý den</option>
+              <option value="off">Celý den nemůžu</option>
               <option value="unavailable">Můžu celý den kromě zadaných časů</option>
             </select>
           </label>

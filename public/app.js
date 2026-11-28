@@ -33,6 +33,16 @@ class ApiError extends Error {
 
 const formatAt = (at) => dateFormat.format(new Date(at));
 const formatRange = ({ startAt, endAt }) => `${formatAt(startAt)} – ${formatAt(endAt)}`;
+const hasTimeRanges = (mode) => mode === 'available' || mode === 'unavailable';
+
+function availabilityDescription(availability, shifts) {
+  if (!availability) return shifts.length ? 'Směny bez uloženého pravidla dne' : 'Dostupnost zatím nezadaná';
+  const { mode, ranges } = availability;
+  const times = ranges.map(({ from, to }) => `${from}–${to === '00:00' ? '24:00' : to}`).join(', ');
+  if (mode === 'all-day') return 'Můžu celý den';
+  if (mode === 'off') return 'Celý den nemůžu';
+  return mode === 'available' ? `Můžu: ${times}` : `Můžu celý den kromě: ${times}`;
+}
 
 function bookingDescription(booking) {
   return `#${booking.id} · Vyzvednutí ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination} · ${booking.customer}, ${booking.phone}`
@@ -62,7 +72,9 @@ function renderOwnerCalendar() {
     section.className = 'calendar-driver';
     const heading = document.createElement('h3');
     heading.textContent = `${driver.name} (${driver.username})`;
-    section.append(heading);
+    const availability = document.createElement('p');
+    availability.textContent = `Zadaná dostupnost: ${availabilityDescription(driver.availability, driver.shifts)}`;
+    section.append(heading, availability);
     calendarList(section, 'Směny', driver.shifts.map(formatRange), 'Na tento den nemá zadanou směnu.');
     calendarList(section, 'Volno ve směně', driver.free.map(formatRange), 'Žádný volný úsek ve směně.');
     calendarList(section, 'Přidělené rezervace', driver.bookings.map(bookingDescription), 'Žádné přidělené rezervace.');
@@ -152,6 +164,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('shift').reset();
   dayAvailabilityForm.hidden = true;
   dayAvailabilityRows.replaceChildren();
+  message('saved-day-availability');
   byId('create-driver').reset();
   byId('phone-booking').reset();
   const phoneSection = byId('phone-section');
@@ -182,15 +195,17 @@ async function loadShifts() {
   const request = ++calendarVersion;
   const day = driverDay.value;
   dayAvailabilityForm.hidden = true;
+  message('saved-day-availability');
   byId('shift-list').replaceChildren();
   byId('driver-jobs').replaceChildren();
   if (!day) {
     message('shift-status', 'Vyberte den v kalendáři.');
     return;
   }
-  const { shifts, bookings } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+  const { shifts, bookings, availability } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
   if (version !== accountVersion || request !== calendarVersion) return;
-  if (day >= localDay(Date.now())) loadDayAvailability(day, shifts);
+  message('saved-day-availability', `Zadaná dostupnost: ${availabilityDescription(availability, shifts)}`);
+  if (day >= localDay(Date.now())) loadDayAvailability(day, shifts, availability);
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
     item.className = 'account';
@@ -229,7 +244,7 @@ async function loadShifts() {
 function updateDayAvailability() {
   const mode = dayAvailabilityMode.value;
   const ranges = byId('day-availability-ranges');
-  ranges.hidden = ranges.disabled = mode === 'all-day';
+  ranges.hidden = ranges.disabled = !hasTimeRanges(mode);
   byId('day-availability-legend').textContent = mode === 'unavailable' ? 'Kdy nemůžu jezdit' : 'Kdy můžu jezdit';
   const count = dayAvailabilityRows.children.length;
   byId('add-availability-range').disabled = count >= 48;
@@ -266,13 +281,15 @@ function appendAvailabilityRange(from = '', to = '') {
   return row;
 }
 
-function loadDayAvailability(day, shifts) {
+function loadDayAvailability(day, shifts, availability) {
   dayAvailabilityRows.replaceChildren();
   const dayStart = pragueInstants(`${day}T00:00`)[0];
   const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
   const allDay = shifts.some(({ startAt, endAt }) => startAt <= dayStart && endAt >= dayEnd);
-  dayAvailabilityMode.value = allDay ? 'all-day' : 'available';
-  if (!allDay) {
+  dayAvailabilityMode.value = availability?.mode ?? (allDay ? 'all-day' : 'available');
+  if (availability) {
+    for (const { from, to } of availability.ranges) appendAvailabilityRange(from, to);
+  } else if (!allDay) {
     for (const { startAt, endAt } of shifts) {
       appendAvailabilityRange(startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5),
         endAt >= dayEnd ? '00:00' : localMinute(endAt).slice(-5));
@@ -450,7 +467,7 @@ bindForm('shift', async (form) => {
 
 dayAvailabilityMode.addEventListener('change', () => {
   dayAvailabilityRows.replaceChildren();
-  if (dayAvailabilityMode.value !== 'all-day') appendAvailabilityRange();
+  if (hasTimeRanges(dayAvailabilityMode.value)) appendAvailabilityRange();
   updateDayAvailability();
 });
 byId('add-availability-range').addEventListener('click', () => {
@@ -460,7 +477,7 @@ byId('add-availability-range').addEventListener('click', () => {
 bindForm('day-availability', async () => {
   const date = driverDay.value;
   const mode = dayAvailabilityMode.value;
-  const ranges = mode === 'all-day' ? [] : [...dayAvailabilityRows.children].map((row) => ({
+  const ranges = !hasTimeRanges(mode) ? [] : [...dayAvailabilityRows.children].map((row) => ({
     from: row.querySelector('[name="from"]').value,
     to: row.querySelector('[name="to"]').value,
   }));

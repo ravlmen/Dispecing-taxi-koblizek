@@ -148,11 +148,12 @@ function calendarBounds(query) {
 }
 
 function dayAvailability({ day, start, end }, mode, ranges) {
-  if (!['available', 'all-day', 'unavailable'].includes(mode) ||
-      !Array.isArray(ranges) || ranges.length > 48 || (mode === 'all-day' && ranges.length)) {
+  if (!['available', 'all-day', 'unavailable', 'off'].includes(mode) ||
+      !Array.isArray(ranges) || ranges.length > 48 || (['all-day', 'off'].includes(mode) && ranges.length)) {
     throw new HttpError(400, 'Vyberte režim dostupnosti a zadejte nejvýše 48 časových úseků.');
   }
   if (mode === 'all-day') return [{ startAt: start, endAt: end }];
+  if (mode === 'off') return [];
   const toInstant = (time, isEnd) => {
     if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
       throw new HttpError(400, 'U každého úseku vyplňte platný čas od a do.');
@@ -437,6 +438,7 @@ export function createApp(filename, accounts, publicUrl = null, {
             return drivers.get(username);
           };
           for (const { driver, ...shift } of store.calendarShifts(start, end)) getDriver(driver).shifts.push(shift);
+          for (const [username, availability] of store.dayAvailability(day)) getDriver(username).availability = availability;
           const unassigned = [];
           for (const booking of store.calendarBookings(start, end)) {
             if (booking.driver) getDriver(booking.driver).bookings.push(booking);
@@ -466,8 +468,9 @@ export function createApp(filename, accounts, publicUrl = null, {
         }
         case 'GET /api/driver-calendar': {
           requireRole(user, 'driver');
-          const { start, end } = calendarBounds(query);
+          const { day, start, end } = calendarBounds(query);
           return send(res, 200, {
+            availability: store.dayAvailability(day).get(user.username) ?? null,
             shifts: store.dayShifts(user.username, start, end),
             bookings: store.driverBookings(user.username, start, end),
           });
@@ -485,7 +488,11 @@ export function createApp(filename, accounts, publicUrl = null, {
           const intervals = dayAvailability(bounds, body.mode, body.ranges)
             .filter(({ endAt }) => endAt > editableFrom)
             .map(({ startAt, endAt }) => ({ startAt: startAt < editableFrom ? editableFrom : startAt, endAt }));
-          if (!store.replaceDayShifts(user.username, editableFrom, bounds.end, intervals)) {
+          const { ranges } = body;
+          const mode = ranges.length ? body.mode :
+            ({ available: 'off', unavailable: 'all-day' }[body.mode] ?? body.mode);
+          if (!store.replaceDayShifts(user.username, bounds, editableFrom, intervals,
+            { mode, ranges: ranges.map(({ from, to }) => ({ from, to })) })) {
             throw new HttpError(409, 'Dostupnost nebyla změněna: musí pokrývat celý čas již přidělených rezervací.');
           }
           return send(res, 204);
