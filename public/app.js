@@ -78,7 +78,7 @@ function calendarList(section, title, items, empty) {
   const heading = document.createElement('h4');
   heading.textContent = title;
   const list = document.createElement('ul');
-  list.append(...(items.length ? items : [empty]).map(listItem));
+  list.append(...(items.length ? items : [empty]).map((item) => typeof item === 'string' ? listItem(item) : item));
   section.append(heading, list);
 }
 
@@ -98,11 +98,11 @@ function renderOwnerCalendar() {
     section.append(heading, availability);
     calendarList(section, 'Směny', driver.shifts.map(formatRange), 'Na tento den nemá zadanou směnu.');
     calendarList(section, 'Volno ve směně', driver.free.map(formatRange), 'Žádný volný úsek ve směně.');
-    calendarList(section, 'Přidělené rezervace', driver.bookings.map(bookingDescription), 'Žádné přidělené rezervace.');
+    calendarList(section, 'Přidělené rezervace', driver.bookings.map(ownerBookingItem), 'Žádné přidělené rezervace.');
     root.append(section);
   }
   if (!selected && ownerCalendar.unassigned.length) {
-    calendarList(root, 'Nepřidělené rezervace', ownerCalendar.unassigned.map(bookingDescription), '');
+    calendarList(root, 'Nepřidělené rezervace', ownerCalendar.unassigned.map(ownerBookingItem), '');
   }
   const onShift = drivers.filter(({ shifts }) => shifts.length).length;
   const total = drivers.reduce((count, { bookings }) => count + bookings.length, 0);
@@ -172,6 +172,74 @@ function showError(id, error) {
   message(id, error.message, true);
 }
 
+let priorityDrivers = [];
+let prioritySaving = false;
+let priorityDirty = false;
+const prioritySaveButton = byId('save-driver-priority');
+
+function renderPriority(focus) {
+  const nodes = priorityDrivers.map(({ username, name }, index) => {
+    const item = listItem(`${name} (${username}) `);
+    const controls = document.createElement('span');
+    controls.className = 'priority-controls';
+    for (const [direction, label] of [[-1, 'Nahoru'], [1, 'Dolů']]) {
+      const button = document.createElement('button');
+      const target = index + direction;
+      button.type = 'button';
+      button.className = 'secondary';
+      button.textContent = label;
+      button.setAttribute('aria-label', `${name}: posunout ${label.toLowerCase()}`);
+      button.disabled = prioritySaving || target < 0 || target >= priorityDrivers.length;
+      button.addEventListener('click', () => {
+        [priorityDrivers[index], priorityDrivers[target]] = [priorityDrivers[target], priorityDrivers[index]];
+        priorityDirty = true;
+        message('driver-priority-status', 'Změny ještě nejsou uložené.');
+        renderPriority({ username, direction });
+      });
+      controls.append(button);
+    }
+    item.append(controls);
+    return item;
+  });
+  byId('driver-priority-list').replaceChildren(...nodes);
+  prioritySaveButton.disabled = prioritySaving || !priorityDirty || !nodes.length;
+  if (focus) {
+    const buttons = nodes[priorityDrivers.findIndex(({ username }) => username === focus.username)]?.querySelectorAll('button');
+    const index = focus.direction === -1 ? 0 : 1;
+    const next = buttons?.[index]?.disabled ? buttons?.[1 - index] : buttons?.[index];
+    (next ?? prioritySaveButton).focus();
+  }
+}
+
+function setPriority({ drivers, configured }) {
+  priorityDrivers = drivers;
+  priorityDirty = !configured && drivers.length > 0;
+  message('driver-priority-mode', !drivers.length ? 'Nejsou k dispozici žádní řidiči.'
+    : configured ? '' : 'Dokud pořadí neuložíte, řidiči se přidělují jako dosud.');
+  renderPriority();
+}
+
+prioritySaveButton.addEventListener('click', async () => {
+  if (prioritySaving || !priorityDirty) return;
+  const version = accountVersion;
+  prioritySaving = true;
+  renderPriority();
+  message('driver-priority-status');
+  try {
+    const result = await api('driver-priority', 'PUT', { usernames: priorityDrivers.map(({ username }) => username) });
+    if (version !== accountVersion) return;
+    setPriority(result);
+    message('driver-priority-status', 'Pořadí bylo uloženo pro nové rezervace.');
+  } catch (error) {
+    accountError('driver-priority-status', error, version);
+  } finally {
+    if (version === accountVersion) {
+      prioritySaving = false;
+      renderPriority();
+    }
+  }
+});
+
 function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   accountVersion += 1;
   user = nextUser;
@@ -187,6 +255,9 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('driver-jobs').replaceChildren();
   byId('booking-list').replaceChildren();
   byId('driver-list').replaceChildren();
+  prioritySaving = false;
+  setPriority({ drivers: [], configured: false });
+  message('driver-priority-status');
   ownerCalendar = null;
   overviewDrivers = [];
   driverShiftOverview.reset();
@@ -196,6 +267,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('shift').reset();
   availabilityEditorVersion++;
   if (dayAvailabilityDialog.open) dayAvailabilityDialog.close();
+  if (moveBookingDialog.open) moveBookingDialog.close();
   dayAvailabilityForm.hidden = true;
   dayAvailabilityRows.replaceChildren();
   message('saved-day-availability');
@@ -209,6 +281,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('phone-driver').replaceChildren(new Option('Vyberte řidiče', ''));
   message('shift-status');
   message('owner-status');
+  message('move-booking-result');
   message('drivers-status');
   message('owner-calendar-status');
   message('phone-status');
@@ -366,8 +439,13 @@ function listItem(text) {
 async function loadDrivers() {
   const version = accountVersion;
   try {
-    const drivers = await api('drivers');
+    const priority = await api('driver-priority');
     if (version !== accountVersion) return;
+    if (!prioritySaving) {
+      setPriority(priority);
+      message('driver-priority-status');
+    }
+    const { drivers } = priority;
     byId('driver-list').replaceChildren(...drivers.map(({ name, username }) => listItem(`${name} (${username})`)));
     const select = byId('phone-driver');
     const selected = select.value;
@@ -375,6 +453,7 @@ async function loadDrivers() {
     if (drivers.some(({ username }) => username === selected)) select.value = selected;
   } catch (error) {
     accountError('drivers-status', error, version);
+    accountError('driver-priority-status', error, version);
   }
 }
 
@@ -394,6 +473,10 @@ async function loadBookings() {
         const cell = row.insertCell();
         cell.textContent = value;
       }
+      const action = row.insertCell();
+      const button = moveBookingButton(booking);
+      if (button) action.append(button);
+      else action.textContent = '—';
       return row;
     }));
     message('owner-status', bookings.length ? `Počet rezervací: ${bookings.length}` : 'Zatím nejsou žádné rezervace.');
@@ -433,6 +516,84 @@ function bindForm(id, action) {
     return withButton(form.querySelector('button[type="submit"]'), () => action(form));
   });
 }
+
+const moveBookingDialog = byId('move-booking-dialog');
+const moveDriverSelect = byId('move-booking-driver');
+const moveBookingSubmit = byId('move-booking-submit');
+const moveBookingClose = byId('move-booking-close');
+let moveTarget = null;
+let movePending = false;
+
+function moveBookingButton(booking) {
+  if (!booking.endAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary move-booking-action';
+  button.textContent = booking.driver ? 'Přesunout' : 'Přidělit';
+  button.setAttribute('aria-label', `${button.textContent} rezervaci č. ${booking.id}`);
+  button.addEventListener('click', () => openMoveBooking(booking));
+  return button;
+}
+
+function ownerBookingItem(booking) {
+  const item = listItem(bookingDescription(booking));
+  const action = moveBookingButton(booking);
+  if (action) item.append(action);
+  return item;
+}
+
+async function openMoveBooking(booking) {
+  const version = accountVersion;
+  moveTarget = booking;
+  movePending = false;
+  moveBookingClose.disabled = false;
+  moveDriverSelect.replaceChildren(new Option('Vyberte řidiče', ''));
+  moveDriverSelect.disabled = true;
+  moveBookingSubmit.disabled = true;
+  byId('move-booking-summary').textContent = `Rezervace č. ${booking.id} · ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination}`;
+  message('move-booking-status', 'Načítám seznam řidičů…');
+  moveBookingDialog.showModal();
+  try {
+    const drivers = await api('drivers');
+    if (version !== accountVersion || !moveBookingDialog.open || moveTarget !== booking) return;
+    const alternatives = drivers.filter(({ username }) => username !== booking.driver);
+    moveDriverSelect.append(...alternatives.map(({ username, name }) => new Option(`${name} (${username})`, username)));
+    moveDriverSelect.disabled = !alternatives.length;
+    message('move-booking-status', alternatives.length ? '' : 'Není k dispozici žádný jiný řidič.');
+  } catch (error) {
+    if (moveBookingDialog.open && moveTarget === booking) accountError('move-booking-status', error, version);
+  }
+}
+
+moveDriverSelect.addEventListener('change', () => { moveBookingSubmit.disabled = !moveDriverSelect.value; });
+moveBookingClose.addEventListener('click', () => moveBookingDialog.close());
+moveBookingDialog.addEventListener('cancel', (event) => {
+  if (movePending) event.preventDefault();
+});
+byId('move-booking-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (!moveTarget || !moveDriverSelect.value || movePending) return;
+  const version = accountVersion;
+  const { id, driver: expectedDriver } = moveTarget;
+  const driver = moveDriverSelect.value;
+  movePending = true;
+  moveBookingSubmit.disabled = moveDriverSelect.disabled = moveBookingClose.disabled = true;
+  message('move-booking-status', 'Ukládám přidělení…');
+  try {
+    await api('booking-driver', 'PUT', { id, driver, expectedDriver });
+    if (version !== accountVersion) return;
+    moveBookingDialog.close();
+    message('move-booking-result', `Rezervace č. ${id} byla přidělena vybranému řidiči.`);
+    await Promise.all([loadBookings(), loadOwnerCalendar()]);
+  } catch (error) {
+    accountError('move-booking-status', error, version);
+  } finally {
+    if (version === accountVersion && moveTarget?.id === id && movePending) {
+      movePending = false;
+      moveBookingSubmit.disabled = moveDriverSelect.disabled = moveBookingClose.disabled = false;
+    }
+  }
+});
 
 async function loadAvailability() {
   const version = ++availabilityVersion;

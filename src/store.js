@@ -39,6 +39,10 @@ export function openStore(filename) {
       name TEXT NOT NULL,
       digest TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS driver_priority (
+      username TEXT PRIMARY KEY,
+      position INTEGER NOT NULL UNIQUE CHECK (position > 0)
+    ) STRICT;
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -61,17 +65,22 @@ export function openStore(filename) {
     throw error;
   }
 
+  const noOverlap = (driver, start, end) => `NOT EXISTS (
+    SELECT 1 FROM bookings AS b
+    WHERE b.driver = ${driver} AND COALESCE(b.busy_from, b.pickup_at) < ${end} AND b.end_at > ${start}
+  )`;
   const eligible = `
     SELECT s.driver FROM shifts AS s
+    LEFT JOIN driver_priority AS priority ON priority.username = s.driver
     WHERE s.start_at <= :start AND s.end_at >= :end
       AND (:allowed IS NULL OR s.driver IN (SELECT value FROM json_each(:allowed)))
       AND (:allowed IS NOT NULL OR s.driver IN (SELECT value FROM json_each(:legacy))
            OR EXISTS (SELECT 1 FROM drivers AS d WHERE d.username = s.driver))
-      AND NOT EXISTS (
-        SELECT 1 FROM bookings AS b
-        WHERE b.driver = s.driver AND COALESCE(b.busy_from, b.pickup_at) < :end AND b.end_at > :start
-      )
-    ORDER BY (SELECT MAX(b.id) FROM bookings AS b WHERE b.driver = s.driver), s.driver
+      AND ${noOverlap('s.driver', ':start', ':end')}
+    ORDER BY priority.position IS NULL, priority.position,
+      CASE WHEN NOT EXISTS (SELECT 1 FROM driver_priority)
+           THEN (SELECT MAX(b.id) FROM bookings AS b WHERE b.driver = s.driver) END,
+      s.driver
     LIMIT 1
   `;
   const available = db.prepare(`SELECT EXISTS (${eligible}) AS free`);
@@ -89,12 +98,29 @@ export function openStore(filename) {
     FROM bookings
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
+  const bookingById = db.prepare(`${bookingProjection} WHERE id = ?`);
+  const moveBooking = db.prepare(`
+    UPDATE bookings AS target SET driver = :driver
+    WHERE id = :id AND driver IS :expectedDriver AND driver IS NOT :driver
+      AND end_at IS NOT NULL AND COALESCE(busy_from, pickup_at) > :now
+      AND EXISTS (
+        SELECT 1 FROM shifts AS s WHERE s.driver = :driver
+          AND s.start_at <= COALESCE(target.busy_from, target.pickup_at) AND s.end_at >= target.end_at
+      )
+      AND ${noOverlap(':driver', 'COALESCE(target.busy_from, target.pickup_at)', 'target.end_at')}
+    RETURNING id, driver
+  `);
   const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
   const dueBookings = db.prepare(`
     SELECT id, request_id AS requestId, app_payload AS payload, customer, phone, pickup, destination,
            pickup_at AS pickupAt, busy_from AS busyFrom, price_czk AS priceCzk
     FROM bookings WHERE driver = ? AND source IN ('app', 'app-demo') AND app_payload IS NOT NULL
       AND busy_from <= ? AND end_at > ? ORDER BY busy_from, id
+  `);
+  const customerReservations = db.prepare(`
+    SELECT id, request_id AS requestId, pickup, destination, pickup_at AS pickupAt, price_czk AS priceCzk
+    FROM bookings WHERE phone = ? AND source = 'app-demo' AND request_id IS NOT NULL AND end_at > ?
+    ORDER BY pickup_at, id
   `);
   const calendarBookings = db.prepare(`${bookingProjection}
     WHERE COALESCE(busy_from, pickup_at) < ?
@@ -163,6 +189,8 @@ export function openStore(filename) {
   const driver = db.prepare('SELECT username, name, digest FROM drivers WHERE username = ?');
   const drivers = db.prepare('SELECT username, name FROM drivers ORDER BY name, username');
   const addDriver = db.prepare('INSERT INTO drivers VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING username, name');
+  const priorityOrder = db.prepare('SELECT username FROM driver_priority ORDER BY position');
+  const insertPriority = db.prepare('INSERT INTO driver_priority (username, position) VALUES (?, ?)');
 
   function write(action) {
     db.exec('BEGIN IMMEDIATE');
@@ -184,8 +212,19 @@ export function openStore(filename) {
     dueBookings: (driver, now) => dueBookings.all(driver, now, now).map(({ payload, ...booking }) => ({
       ...booking, ...JSON.parse(payload),
     })),
+    customerReservations: (phone, now) => customerReservations.all(phone, now),
     previous: (requestId) => previous.get(requestId),
     bookings: () => bookings.all(),
+    moveBooking: (id, driver, expectedDriver, clock) => write(() => {
+      const current = bookingById.get(id);
+      if (!current) return { status: 'missing' };
+      const now = clock();
+      if (!current.endAt || current.busyFrom <= now) return { status: 'closed' };
+      if (current.driver !== expectedDriver) return { status: 'changed' };
+      if (current.driver === driver) return { status: 'same' };
+      const booking = moveBooking.get({ id, driver, expectedDriver, now });
+      return booking ? { booking } : { status: 'unavailable' };
+    }),
     driverBookings: (username, start, end) => driverBookings.all(username, end, start),
     calendarBookings: (start, end) => calendarBookings.all(end, start, start),
     calendarShifts: (start, end) => calendarShifts.all(end, start),
@@ -195,6 +234,11 @@ export function openStore(filename) {
     }),
     driver: (username) => driver.get(username),
     drivers: () => drivers.all(),
+    priorityOrder: () => priorityOrder.all().map(({ username }) => username),
+    setPriorityOrder: (usernames) => write(() => {
+      db.exec('DELETE FROM driver_priority');
+      usernames.forEach((username, index) => insertPriority.run(username, index + 1));
+    }),
     addDriver: (username, name, digest) => addDriver.get(username, name, digest),
     shifts: (driver) => shifts.all(driver),
     dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),

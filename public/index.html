@@ -147,15 +147,36 @@
         </section>
         <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
         <p class="message" id="owner-status" role="status"></p>
+        <p class="message" id="move-booking-result" role="status"></p>
         <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
           <table>
             <thead>
-              <tr><th scope="col">Č.</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Cena</th><th scope="col">Odhad návratu</th></tr>
+              <tr><th scope="col">Č.</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Cena</th><th scope="col">Odhad návratu</th><th scope="col">Přidělení</th></tr>
             </thead>
             <tbody id="booking-list"></tbody>
           </table>
         </div>
+        <dialog id="move-booking-dialog" aria-labelledby="move-booking-title">
+          <h3 id="move-booking-title">Přesunout rezervaci</h3>
+          <p id="move-booking-summary"></p>
+          <form id="move-booking-form" class="day-availability">
+            <label>Nový řidič <select name="driver" id="move-booking-driver" required></select></label>
+            <div class="actions">
+              <button type="submit" id="move-booking-submit" disabled>Přesunout</button>
+              <button type="button" class="secondary" id="move-booking-close">Zavřít</button>
+            </div>
+            <p class="message" id="move-booking-status" role="status"></p>
+          </form>
+        </dialog>
         <p id="managed-staff" hidden><a href="/sprava-tymu">Spravovat zaměstnance a vozidla</a></p>
+        <section aria-labelledby="driver-priority-heading">
+          <h3 id="driver-priority-heading">Pořadí řidičů pro rezervace</h3>
+          <p>Řidič na 1. místě má přednost. Pokud nemá směnu na celou dobu od výjezdu po návrat nebo je obsazený, rezervace se zkusí přidělit dalšímu.</p>
+          <p id="driver-priority-mode"></p>
+          <ol id="driver-priority-list"></ol>
+          <button type="button" id="save-driver-priority" disabled>Uložit pořadí</button>
+          <p class="message" id="driver-priority-status" role="status"></p>
+        </section>
         <div id="local-staff">
         <h3>Účty řidičů</h3>
         <form id="create-driver">

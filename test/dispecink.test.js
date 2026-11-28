@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { addMinutes, calendarPeriod, localDay, shiftDay, slotsOn } from '../public/calendar.js';
+import { addMinutes, calendarPeriod, localDay, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { createApp } from '../src/server.js';
 import { createStaffClient } from '../src/staff.js';
 import { createServer } from 'node:http';
@@ -17,8 +17,8 @@ const accounts = new Map([
   ['driver2', { role: 'driver', name: 'Driver 2', code: 'test-driver-2' }],
 ]);
 
-async function listen(t, filename = ':memory:', publicUrl = null, options) {
-  const server = createApp(filename, accounts, publicUrl, options);
+async function listen(t, filename = ':memory:', publicUrl = null, options, testAccounts = accounts) {
+  const server = createApp(filename, testAccounts, publicUrl, options);
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const close = async () => {
@@ -39,10 +39,10 @@ async function listen(t, filename = ':memory:', publicUrl = null, options) {
   });
   const login = async (username) => {
     const response = await request('/api/login', {
-      method: 'POST', body: { username, code: accounts.get(username).code },
+      method: 'POST', body: { username, code: testAccounts.get(username).code },
     });
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).user.role, accounts.get(username).role);
+    assert.equal((await response.json()).user.role, testAccounts.get(username).role);
     return response.headers.get('set-cookie').split(';')[0];
   };
   return { request, login, close, base };
@@ -81,6 +81,13 @@ test('shared staff management is owner-only and calendar login uses the existing
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
   assert.equal((await loginResponse.json()).user.username, 'employee-test');
+  const priority = await request('/api/driver-priority', {
+    method: 'PUT', cookie: owner, body: { usernames: ['employee-test'] },
+  });
+  assert.equal(priority.status, 200);
+  assert.deepEqual(await priority.json(), {
+    configured: true, drivers: [{ username: 'employee-test', name: 'Test Driver' }],
+  });
   assert.equal((await request('/api/driver/vehicles', { method: 'POST', cookie: driver, body: {} })).status, 403);
   assert.equal((await request('/api/driver/vehicles', {
     method: 'POST', cookie: owner, body: { name: 'Test', plate: 'ABC' },
@@ -381,6 +388,178 @@ test('daily choices remain separate by driver and date, survive reopening, and a
   }
 });
 
+test('exact local pickup times are checked and booked without rounding', async (t) => {
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const cookie = await login('driver1');
+  const date = tomorrow();
+  const [pickupAt] = pragueInstants(`${date}T14:36`);
+  const startAt = addMinutes(pickupAt, -10);
+  const endAt = addMinutes(pickupAt, 25);
+  const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'] };
+  const integrated = (action, body) => request(`/api/integration/${action}`, {
+    method: 'POST', authorization: 'Bearer test-secret', body,
+  });
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
+  const available = async (time) => (await (await integrated('availability', { ...timing, date, time })).json());
+  assert.deepEqual(await available(), { slots: [] });
+  assert.deepEqual(await available('14:35'), { time: '14:35', slots: [] });
+  assert.deepEqual(await available('14:37'), { time: '14:37', slots: [] });
+  assert.deepEqual(await available('14:36'), { time: '14:36', slots: [pickupAt] });
+  assert.equal((await integrated('availability', { ...timing, date, time: '14:60' })).status, 400);
+  const payload = {
+    ...booking(pickupAt), ...timing, phone: '999000000001', requestId: 'exact-minute', priceCzk: 420,
+    appRide: { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+  };
+  assert.equal((await integrated('bookings', { ...payload, pickupAt: pickupAt.replace(':00.000Z', ':01.000Z') })).status, 400);
+  assert.equal((await integrated('bookings', payload)).status, 201);
+  assert.deepEqual(await available('14:36'), { time: '14:36', slots: [] });
+  assert.equal((await integrated('bookings', { ...payload, requestId: 'conflict' })).status, 409);
+  const { bookings } = await (await request(`/api/driver-calendar?date=${date}`, { cookie })).json();
+  assert.deepEqual(bookings.map((row) => [row.busyFrom, row.pickupAt, row.endAt]), [[startAt, pickupAt, endAt]]);
+});
+
+test('saved owner priority persists and assigns the first driver who can cover the entire reservation', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-priority-'));
+  const filename = join(directory, 'dispatch.sqlite');
+  const options = { integrationKey: 'test-secret' };
+  const team = new Map([...accounts, ...[3, 4].map((n) => [
+    `driver${n}`, { role: 'driver', name: `Driver ${n}`, code: `test-driver-${n}` },
+  ])]);
+  const first = await listen(t, filename, null, options, team);
+  let reopened;
+  try {
+    const owner = await first.login('owner');
+    const worker = await first.login('driver1');
+    const path = '/api/driver-priority';
+    const usernames = ['driver3', 'driver2', 'driver4', 'driver1'];
+    const save = (cookie, order = usernames) => first.request(path, { method: 'PUT', cookie, body: { usernames: order } });
+    assert.equal((await first.request(path)).status, 401);
+    assert.equal((await save(worker)).status, 403);
+    assert.equal((await save(owner, ['driver3', 'driver3'])).status, 400);
+    assert.equal((await save(owner, ['driver3'])).status, 409);
+    assert.equal((await first.request(path, { cookie: owner }).then((res) => res.json())).configured, false);
+    assert.equal((await save(owner)).status, 200);
+    await first.close();
+    reopened = await listen(t, filename, null, options, team);
+    const { request, login } = reopened;
+    const currentOwner = await login('owner');
+    const stored = await request(path, { cookie: currentOwner }).then((res) => res.json());
+    assert.equal(stored.configured, true);
+    assert.deepEqual(stored.drivers.map(({ username }) => username), usernames);
+    const [pickupAt] = pragueInstants(`${tomorrow()}T14:00`);
+    const startAt = addMinutes(pickupAt, -10);
+    const endAt = addMinutes(pickupAt, 25);
+    for (const username of usernames) {
+      const shift = { startAt, endAt: username === 'driver4' ? addMinutes(endAt, -1) : endAt };
+      assert.equal((await request('/api/shifts', { method: 'POST', cookie: await login(username), body: shift })).status, 201);
+    }
+    const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: [...usernames].reverse() };
+    const submit = (action, body) => request(`/api/integration/${action}`, {
+      method: 'POST', authorization: 'Bearer test-secret', body,
+    });
+    const availability = () => submit('availability', { ...timing, date: localDay(pickupAt), time: '14:00' }).then((res) => res.json());
+    const payload = {
+      ...booking(pickupAt), ...timing, phone: '999000000001', priceCzk: 420,
+      appRide: { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+    };
+    assert.deepEqual((await availability()).slots, [pickupAt]);
+    for (const n of [1, 2, 3]) {
+      assert.equal((await submit('bookings', { ...payload, requestId: `priority-${n}` })).status, 201);
+    }
+    assert.deepEqual((await availability()).slots, []);
+    assert.equal((await submit('bookings', { ...payload, requestId: 'priority-full' })).status, 409);
+    const bookings = await request('/api/bookings', { cookie: currentOwner }).then((res) => res.json());
+    assert.deepEqual(bookings.map(({ driver }) => driver), ['driver3', 'driver2', 'driver1']);
+    assert.ok(bookings.every((row) => row.source === 'app-demo' && row.busyFrom === startAt && row.endAt === endAt));
+  } finally {
+    await reopened?.close();
+    await first.close();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test('only the owner can move a reservation before departure without changing its terms', async (t) => {
+  let now = new Date().toISOString();
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const [owner, first, second] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
+  const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
+  const startAt = addMinutes(pickupAt, -10);
+  const endAt = addMinutes(pickupAt, 25);
+  const shift = (cookie, start, end) => request('/api/shifts', {
+    method: 'POST', cookie, body: { startAt: start, endAt: end },
+  });
+  assert.equal((await shift(first, startAt, endAt)).status, 201);
+  const integrated = (action, body) => request(`/api/integration/${action}`, {
+    method: 'POST', authorization: 'Bearer test-secret', body,
+  });
+  const created = await integrated('bookings', {
+    ...booking(pickupAt), phone: '999000000001', requestId: 'move-demo', priceCzk: 420,
+    approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1', 'driver2'],
+    appRide: { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const move = (cookie, driver = 'driver2', expectedDriver = 'driver1') =>
+    request('/api/booking-driver', { method: 'PUT', cookie, body: { id, driver, expectedDriver } });
+  const list = () => request('/api/bookings', { cookie: owner }).then((res) => res.json());
+  const [before] = await list();
+  assert.equal((await move(first)).status, 403);
+  assert.equal((await move(owner, 'unknown')).status, 400);
+  assert.equal((await move(owner)).status, 409);
+  assert.equal((await shift(second, startAt, addMinutes(endAt, 60))).status, 201);
+  const blockerStart = addMinutes(endAt, -1);
+  assert.equal((await request('/api/phone-bookings', {
+    method: 'POST', cookie: second, body: {
+      ...booking(blockerStart), startAt: blockerStart, endAt,
+    },
+  })).status, 201);
+  assert.equal((await move(owner)).status, 409);
+  assert.deepEqual((await list()).find((row) => row.id === id), before);
+
+  // Move the phone booking onto a later shift that meets the boundary exactly.
+  assert.equal((await shift(first, endAt, addMinutes(endAt, 60))).status, 201);
+  const laterPickup = addMinutes(endAt, 10);
+  const laterEnd = addMinutes(endAt, 30);
+  const phone = await request('/api/phone-bookings', {
+    method: 'POST', cookie: second, body: {
+      ...booking(laterPickup), startAt: endAt, endAt: laterEnd, note: 'Taxametr',
+    },
+  });
+  assert.equal(phone.status, 201);
+  const phoneId = (await phone.json()).id;
+  assert.equal((await request('/api/booking-driver', {
+    method: 'PUT', cookie: owner, body: { id: phoneId, driver: 'driver1', expectedDriver: 'driver2' },
+  })).status, 200);
+  const movedPhone = (await list()).find((row) => row.id === phoneId);
+  assert.equal(movedPhone.source, 'phone');
+  assert.equal(movedPhone.note, 'Taxametr');
+
+  // The earlier one-minute overlap remains; verify a different available driver by moving that blocker first.
+  const blocker = (await list()).find((row) => row.pickupAt === blockerStart);
+  // Driver 1 is occupied until endAt, so use a newly created driver with a covering shift.
+  const added = await request('/api/drivers', { method: 'POST', cookie: owner, body: { username: 'driver3', name: 'Driver 3' } });
+  const newDriver = await added.json();
+  const loginResponse = await request('/api/login', {
+    method: 'POST', body: { username: newDriver.username, code: newDriver.code },
+  });
+  const third = loginResponse.headers.get('set-cookie').split(';')[0];
+  assert.equal((await shift(third, startAt, endAt)).status, 201);
+  assert.equal((await request('/api/booking-driver', {
+    method: 'PUT', cookie: owner, body: { id: blocker.id, driver: 'driver3', expectedDriver: 'driver2' },
+  })).status, 200);
+  assert.equal((await move(owner)).status, 200);
+  assert.deepEqual((await list()).find((row) => row.id === id), { ...before, driver: 'driver2', driverName: 'Driver 2' });
+  assert.equal((await move(owner, 'driver1', 'driver3')).status, 409);
+  const calendar = async (cookie) => request(`/api/driver-calendar?date=${tomorrow()}`, { cookie }).then((res) => res.json());
+  assert.ok(!(await calendar(first)).bookings.some((row) => row.id === id));
+  assert.ok((await calendar(second)).bookings.some((row) => row.id === id));
+  now = startAt;
+  assert.equal((await move(owner, 'driver1', 'driver2')).status, 409);
+  const due = async (driver) => (await (await integrated('due', { driver })).json()).bookings;
+  assert.deepEqual(await due('driver1'), []);
+  assert.deepEqual((await due('driver2')).map(({ requestId }) => requestId), ['move-demo']);
+});
+
 test('integrated reservations block the driver from departure through return to base', async (t) => {
   const integrationKey = 'test-secret';
   let now = new Date().toISOString();
@@ -409,7 +588,15 @@ test('integrated reservations block the driver from departure through return to 
   assert.equal(booked.status, 201);
   const retry = await integrated('bookings', payload);
   assert.equal(retry.status, 200);
-  assert.deepEqual(await retry.json(), await booked.json());
+  const savedBooking = await booked.json();
+  assert.deepEqual(await retry.json(), savedBooking);
+  const customerList = () => integrated('customer-reservations', { phone: payload.phone });
+  assert.equal((await integrated('customer-reservations', { phone: payload.phone }, 'Bearer wrong')).status, 403);
+  assert.equal((await integrated('customer-reservations', { phone: '777111222' })).status, 403);
+  assert.deepEqual(await (await customerList()).json(), { reservations: [{
+    id: savedBooking.id, requestId: payload.requestId, pickup: payload.pickup,
+    destination: payload.destination, pickupAt, priceCzk: 420,
+  }] });
   assert.deepEqual(await readSlots(), []);
   const nextRide = { ...payload, requestId: 'during-return', pickupAt: addMinutes(pickupAt, 90), rideMinutes: 10, returnMinutes: 0 };
   const shortRideSlots = await integrated('availability', { date, approachMinutes: 15, rideMinutes: 10, returnMinutes: 0, drivers });

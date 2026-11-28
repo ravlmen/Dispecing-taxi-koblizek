@@ -18,7 +18,11 @@ Na kartě **Majitel → Směny a rezervace řidičů** vyberte den a případně
 
 Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start vytvoří nové kódy pro vestavěné účty a zneplatní staré relace. Založené účty, směny a rezervace zůstávají v `data\taxi.sqlite`. Časy jsou v pásmu `Europe/Prague`, v databázi jsou v UTC.
 
-Rezervační kalendář nabízí začátky po 30 minutách nejvýše 90 dní dopředu. Řidič musí mít směnu na celou dobu jízdy a nesmí mít rezervaci, která se překrývá. Výchozí testovací délka jízdy je 60 minut; lze ji změnit přes `TAXI_RIDE_MINUTES` (15–720 minut). Změna nemění trvání již uložených rezervací. Staré rezervace z doby před zavedením přidělování se zobrazují jako nepřidělené a neblokují směny.
+Rezervační kalendář nabízí začátky po 30 minutách nejvýše 90 dní dopředu. Propojená aplikace může ověřit a rezervovat i přesnou minutu vyzvednutí v českém časovém pásmu. Řidič musí mít směnu na celou dobu jízdy a nesmí mít rezervaci, která se překrývá. Výchozí testovací délka jízdy je 60 minut; lze ji změnit přes `TAXI_RIDE_MINUTES` (15–720 minut). Změna nemění trvání již uložených rezervací. Staré rezervace z doby před zavedením přidělování se zobrazují jako nepřidělené a neblokují směny.
+
+V účtu **Majitel → Pořadí řidičů pro rezervace** lze řidiče posunout nahoru nebo dolů a pořadí uložit. Nová automatická rezervace dostane prvního volného řidiče v pořadí, jehož směna pokrývá celou dobu od výjezdu po návrat. Pokud nikdo nevyhoví, rezervace se neuloží. Nově přidaní řidiči jsou za uloženým pořadím. Do prvního uložení platí dosavadní způsob přidělování. Změna pořadí nemění uložené rezervace ani ruční výběr řidiče u telefonické rezervace.
+
+V seznamu rezervací i v denním přehledu může majitel použít **Přesunout** a zvolit jiného řidiče. U nepřidělené rezervace se známým časem konce je k dispozici **Přidělit**. Přesun je možný jen před začátkem obsazení. Nový řidič musí mít směnu na celý blok a nesmí mít překrývající se rezervaci. Mění se pouze přiřazený řidič, nikoli čas, trasa, cena ani typ rezervace.
 
 V části **Řidiči → Můj kalendář** vyberte den. Pro každý den samostatně můžete zvolit **Můžu celý den**, **Celý den nemůžu**, **Můžu jen v zadaných časech** (např. 14:00–15:00 a 17:00–19:00) nebo **Můžu celý den kromě zadaných časů**. Uložený režim a úseky se při návratu k datu znovu zobrazí. Majitel vidí zadanou dostupnost i výsledné směny; nevyplněný den se liší od výslovně zadaného volna. Uložení po potvrzení nahradí dostupnost jen ve vybraném dni, u dnešního dne pouze ve zbývajícím čase. Pokud by změna nechala existující rezervaci mimo směnu, nic se neuloží. Pro jednotlivou směnu přes půlnoc je dál k dispozici samostatný formulář. Přímá změna směny zruší uložené pravidlo pro dotčené dny, aby se v nich nezobrazovalo neaktuální nastavení.
 
@@ -27,6 +31,8 @@ V části **Řidiči → Můj kalendář** vyberte den. Pro každý den samostat
 ## Propojení s webem a aplikací
 
 Web Taxi Koblížek už odkazuje na `app.taxikoblizek.cz`. Tlačítko **Objednat na později** zatím uvidí jen přihlášený zákazník v majitelem povoleném režimu DEMO. Server aplikace spočítá cenu a časy přes Mapy.com a požádá dispečink o dostupné termíny a přidělení řidiče. Rezervace je označena **DEMO** a skutečně blokuje směnu od odjezdu na přistavení až po návrat z místa vysazení na stejnou základnu. Návrat se do testovací ceny nezapočítává. Po vypnutí režimu DEMO testovací zápis v kalendáři zůstává, ale aplikace jej řidiči v době vypnutí nenabídne.
+
+Přihlášený zákazník v režimu DEMO vidí potvrzené online rezervace v aplikaci pod **Jízdy → Plánované rezervace**. Dispečink poskytuje aplikaci jen potřebné údaje do konce rezervovaného bloku prostřednictvím chráněného rozhraní; telefonické rezervace se nezobrazují.
 
 1. Nasaďte nejdřív dispečink. Na jeho službě i na službě `taxi-app` nastavte totožný tajný `TAXI_BOOKING_KEY`, vygenerovaný příkazem `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 2. Na službě `taxi-app` nastavte `TAXI_BOOKING_URL=https://dispecing-taxi-koblizek.onrender.com` a nasaďte aplikaci. Klíč nepatří do adresy URL, do klientského kódu ani do Gitu.
