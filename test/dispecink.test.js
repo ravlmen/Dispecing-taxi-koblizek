@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
-import { addMinutes, localDay, shiftDay, slotsOn } from '../public/calendar.js';
+import { addMinutes, calendarPeriod, localDay, shiftDay, slotsOn } from '../public/calendar.js';
 import { createApp } from '../src/server.js';
 import { createStaffClient } from '../src/staff.js';
 import { createServer } from 'node:http';
@@ -294,6 +294,44 @@ test('editing today preserves elapsed shifts and rejects edits to a past day', a
   const [shift] = await (await request('/api/shifts', { cookie })).json();
   assert.equal(shift.startAt, dayStart);
   assert.equal(shift.endAt, cutoff);
+});
+
+test('calendar periods use actual month lengths and weeks begin on Monday', () => {
+  assert.deepEqual(calendarPeriod('2028-02-29', 'month'), { start: '2028-02-01', end: '2028-03-01' });
+  assert.deepEqual(calendarPeriod('2027-12-31', 'month'), { start: '2027-12-01', end: '2028-01-01' });
+  assert.deepEqual(calendarPeriod('2027-01-03', 'week'), { start: '2026-12-28', end: '2027-01-04' });
+  assert.deepEqual(calendarPeriod('2027-10-31', 'day'), { start: '2027-10-31', end: '2027-11-01' });
+});
+
+test('visual calendar returns only authorized shifts and explicit days off within the requested period', async (t) => {
+  const { request, login } = await listen(t);
+  const driver1 = await login('driver1');
+  const driver2 = await login('driver2');
+  const owner = await login('owner');
+  const from = shiftDay(tomorrow());
+  const to = shiftDay(from, 2);
+  const startAt = addMinutes(slotsOn(from)[0], -60);
+  const endAt = addMinutes(slotsOn(from)[0], 120);
+  const add = (cookie, startAt, endAt) =>
+    request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } });
+  assert.equal((await add(driver1, startAt, endAt)).status, 201);
+  assert.equal((await add(driver2, slotsOn(to)[0], slotsOn(to)[1])).status, 201);
+  assert.equal((await request('/api/driver-calendar', {
+    method: 'PUT', cookie: driver2, body: { date: shiftDay(from), mode: 'off', ranges: [] },
+  })).status, 204);
+  const overview = (role, cookie, end = to) =>
+    request(`/api/${role}-calendar-overview?from=${from}&to=${end}`, { cookie });
+  assert.equal((await overview('owner', driver1)).status, 403);
+  assert.equal((await overview('driver')).status, 401);
+  assert.equal((await overview('owner', owner, shiftDay(from, 32))).status, 400);
+  const own = await (await overview('driver', driver1)).json();
+  assert.deepEqual(own.shifts, [{ driver: 'driver1', startAt, endAt }]);
+  assert.deepEqual(own.daysOff, []);
+  assert.deepEqual(own.drivers, [{ username: 'driver1', name: 'Driver 1' }]);
+  const all = await (await overview('owner', owner)).json();
+  assert.deepEqual(all.shifts, own.shifts);
+  assert.deepEqual(all.daysOff, [{ driver: 'driver2', day: shiftDay(from) }]);
+  assert.equal(all.drivers.length, 2);
 });
 
 test('daily choices remain separate by driver and date, survive reopening, and appear for the owner', async (t) => {

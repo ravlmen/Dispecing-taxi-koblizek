@@ -17,6 +17,21 @@ export function shiftDay(day, offset = 1) {
   return addMinutes(`${day}T00:00:00.000Z`, offset * 1440).slice(0, 10);
 }
 
+export function calendarPeriod(day, view) {
+  if (view === 'month') {
+    const start = `${day.slice(0, 7)}-01`;
+    const date = new Date(`${start}T00:00:00Z`);
+    date.setUTCMonth(date.getUTCMonth() + 1);
+    return { start, end: date.toISOString().slice(0, 10) };
+  }
+  if (view === 'week') {
+    const weekday = new Date(`${day}T00:00:00Z`).getUTCDay();
+    const start = shiftDay(day, -((weekday + 6) % 7));
+    return { start, end: shiftDay(start, 7) };
+  }
+  return { start: day, end: shiftDay(day) };
+}
+
 export function pragueInstants(value) {
   return [120, 60].map((offset) => addMinutes(`${value}:00.000Z`, -offset))
     .filter((at) => localMinute(at) === value);

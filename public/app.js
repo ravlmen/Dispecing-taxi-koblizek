@@ -1,4 +1,5 @@
 import { bookingDays, dateFormat, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+import { createShiftCalendar } from './shift-calendar.js';
 
 const byId = (id) => document.getElementById(id);
 let user = null;
@@ -23,6 +24,22 @@ bookingDay.max = shiftDay(today, bookingDays);
 bookingDay.value = today;
 driverDay.value = today;
 ownerDay.value = today;
+let overviewDrivers = [];
+const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
+const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
+  input: driverDay, load: (from, to) => overview('driver', from, to),
+  onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
+});
+const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
+  input: ownerDay, load: (from, to) => overview('owner', from, to),
+  selectedDriver: () => ownerDriver.value,
+  onDrivers(drivers) {
+    overviewDrivers = drivers;
+    syncOwnerDriverOptions();
+    renderOwnerCalendar();
+  },
+  onError: (error) => { if (error.status === 401) accountError('owner-calendar-status', error, accountVersion); },
+});
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -89,9 +106,20 @@ function renderOwnerCalendar() {
     + (selected ? '' : ` · Nepřidělené rezervace: ${ownerCalendar.unassigned.length}`));
 }
 
+function syncOwnerDriverOptions() {
+  const selected = ownerDriver.value;
+  const drivers = new Map([...overviewDrivers, ...(ownerCalendar?.drivers ?? [])]
+    .map(({ username, name }) => [username, name]));
+  ownerDriver.replaceChildren(new Option('Všichni řidiči', ''), ...[...drivers].map(
+    ([username, name]) => new Option(`${name} (${username})`, username)
+  ));
+  if (drivers.has(selected)) ownerDriver.value = selected;
+}
+
 async function loadOwnerCalendar() {
   const version = accountVersion;
   const request = ++ownerCalendarVersion;
+  void ownerShiftOverview.refresh();
   ownerCalendar = null;
   byId('owner-calendar').replaceChildren();
   if (!ownerDay.value) {
@@ -103,12 +131,9 @@ async function loadOwnerCalendar() {
     const calendar = await api(`owner-calendar?date=${encodeURIComponent(ownerDay.value)}`);
     if (version !== accountVersion || request !== ownerCalendarVersion) return;
     ownerCalendar = calendar;
-    const selected = ownerDriver.value;
-    ownerDriver.replaceChildren(new Option('Všichni řidiči', ''), ...calendar.drivers.map(
-      ({ name, username }) => new Option(`${name} (${username})`, username)
-    ));
-    if (calendar.drivers.some(({ username }) => username === selected)) ownerDriver.value = selected;
+    syncOwnerDriverOptions();
     renderOwnerCalendar();
+    ownerShiftOverview.render();
   } catch (error) {
     if (request === ownerCalendarVersion) accountError('owner-calendar-status', error, version);
   }
@@ -159,6 +184,9 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('booking-list').replaceChildren();
   byId('driver-list').replaceChildren();
   ownerCalendar = null;
+  overviewDrivers = [];
+  driverShiftOverview.reset();
+  ownerShiftOverview.reset();
   byId('owner-calendar').replaceChildren();
   ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
   byId('shift').reset();
@@ -194,6 +222,7 @@ async function loadShifts() {
   const version = accountVersion;
   const request = ++calendarVersion;
   const day = driverDay.value;
+  void driverShiftOverview.refresh();
   dayAvailabilityForm.hidden = true;
   message('saved-day-availability');
   byId('shift-list').replaceChildren();
@@ -542,7 +571,10 @@ byId('logout').addEventListener('click', () => withButton(byId('logout'), async 
 
 byId('refresh').addEventListener('click', () => withButton(byId('refresh'), loadBookings));
 ownerDay.addEventListener('change', loadOwnerCalendar);
-ownerDriver.addEventListener('change', renderOwnerCalendar);
+ownerDriver.addEventListener('change', () => {
+  renderOwnerCalendar();
+  ownerShiftOverview.render();
+});
 byId('refresh-owner-calendar').addEventListener('click', () => withButton(byId('refresh-owner-calendar'), loadOwnerCalendar));
 const refreshCalendar = async () => {
   const version = accountVersion;

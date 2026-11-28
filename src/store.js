@@ -127,6 +127,16 @@ export function openStore(filename) {
   const deleteShift = db.prepare('DELETE FROM shifts WHERE id = ?');
   const insertShift = db.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
   const savedAvailability = db.prepare('SELECT driver, mode, ranges FROM day_availability WHERE day = ?');
+  const overviewShifts = db.prepare(`
+    SELECT driver, start_at AS startAt, end_at AS endAt FROM shifts
+    WHERE start_at < ? AND end_at > ? AND (? IS NULL OR driver = ?)
+    ORDER BY start_at, driver, id
+  `);
+  const overviewDaysOff = db.prepare(`
+    SELECT driver, day FROM day_availability
+    WHERE day >= ? AND day < ? AND mode = 'off' AND (? IS NULL OR driver = ?)
+    ORDER BY day, driver
+  `);
   const saveAvailability = db.prepare(`
     INSERT INTO day_availability (driver, day, start_at, end_at, mode, ranges) VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT(day, driver) DO UPDATE SET mode = excluded.mode, ranges = excluded.ranges
@@ -179,6 +189,10 @@ export function openStore(filename) {
     driverBookings: (username, start, end) => driverBookings.all(username, end, start),
     calendarBookings: (start, end) => calendarBookings.all(end, start, start),
     calendarShifts: (start, end) => calendarShifts.all(end, start),
+    calendarOverview: (from, to, start, end, driver) => ({
+      shifts: overviewShifts.all(end, start, driver, driver),
+      daysOff: overviewDaysOff.all(from, to, driver, driver),
+    }),
     driver: (username) => driver.get(username),
     drivers: () => drivers.all(),
     addDriver: (username, name, digest) => addDriver.get(username, name, digest),

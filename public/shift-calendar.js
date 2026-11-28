@@ -1,0 +1,178 @@
+import { calendarPeriod, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+
+const utcDate = (day) => new Date(`${day}T00:00:00Z`);
+const formatter = (options) => new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: 'UTC' });
+const monthFormat = formatter({ month: 'long', year: 'numeric' });
+const dayFormat = formatter({ dateStyle: 'full' });
+const shortFormat = formatter({ day: 'numeric', month: 'numeric' });
+const weekdays = ['Po', 'Út', 'St', 'Čt', 'Pá', 'So', 'Ne'];
+
+function element(tag, text = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = text;
+  node.className = className;
+  return node;
+}
+
+function button(text, label = text) {
+  const node = element('button', text, 'secondary');
+  node.type = 'button';
+  node.setAttribute('aria-label', label);
+  return node;
+}
+
+export function createShiftCalendar(root, { input, load, selectedDriver = () => '', onDrivers, onError }) {
+  let view = 'month';
+  let version = 0;
+  let result;
+  const toolbar = element('div', '', 'shift-calendar-toolbar');
+  const views = element('div', '', 'shift-calendar-controls');
+  const navigation = element('div', '', 'shift-calendar-controls');
+  const title = element('p', '', 'shift-calendar-title');
+  const status = element('p', '', 'message');
+  status.setAttribute('role', 'status');
+  const grid = element('div', '', 'shift-calendar-grid');
+  const legend = element('div', '', 'shift-calendar-legend');
+  legend.append(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
+    element('span', 'Bez směny', 'shift-chip shift-empty'));
+  const viewButtons = new Map([
+    ['month', button('Měsíc')], ['week', button('Týden')], ['day', button('Den')],
+  ]);
+  for (const [value, control] of viewButtons) {
+    control.addEventListener('click', () => {
+      view = value;
+      refresh();
+    });
+    views.append(control);
+  }
+
+  function choose(day) {
+    if (day === input.value) return;
+    input.value = day;
+    input.dispatchEvent(new Event('change'));
+  }
+
+  function move(direction) {
+    const day = input.value || localDay(Date.now());
+    if (view === 'month') {
+      const { start, end } = calendarPeriod(day, view);
+      choose(direction > 0 ? end : shiftDay(start, -1).slice(0, 7) + '-01');
+    } else {
+      choose(shiftDay(day, direction * (view === 'week' ? 7 : 1)));
+    }
+  }
+
+  const previous = button('←', 'Předchozí období');
+  const next = button('→', 'Další období');
+  const todayButton = button('Dnes');
+  previous.addEventListener('click', () => move(-1));
+  next.addEventListener('click', () => move(1));
+  todayButton.addEventListener('click', () => choose(localDay(Date.now())));
+  navigation.append(previous, todayButton, next);
+  toolbar.append(views, navigation);
+  root.append(toolbar, title, legend, status, grid);
+
+  function render() {
+    if (!result) return;
+    const { start, end, shifts, daysOff, drivers } = result;
+    const driver = selectedDriver();
+    const names = new Map(drivers.map(({ username, name }) => [username, name]));
+    const label = (username, text) => onDrivers && !driver ? `${names.get(username)} · ${text}` : text;
+    const today = localDay(Date.now());
+    const hasFocus = grid.contains(document.activeElement);
+    grid.className = `shift-calendar-grid shift-calendar-${view}`;
+    grid.replaceChildren();
+    if (view === 'month') {
+      grid.append(...weekdays.map((name) => element('span', name, 'shift-calendar-weekday')));
+      const offset = (utcDate(start).getUTCDay() + 6) % 7;
+      for (let i = 0; i < offset; i++) grid.append(element('span', '', 'shift-calendar-blank'));
+    }
+    let activeButton;
+    for (let day = start; day < end; day = shiftDay(day)) {
+      const cell = element('div', '', 'shift-calendar-cell');
+      const selected = day === input.value;
+      const dayButton = button(view === 'month' ? String(utcDate(day).getUTCDate()) : dayFormat.format(utcDate(day)),
+        dayFormat.format(utcDate(day)));
+      dayButton.classList.add('shift-calendar-date');
+      dayButton.setAttribute('aria-pressed', String(selected));
+      if (day === today) dayButton.setAttribute('aria-current', 'date');
+      dayButton.addEventListener('click', () => choose(day));
+      if (selected) {
+        activeButton = dayButton;
+        cell.classList.add('shift-calendar-selected');
+      }
+      const dayStart = pragueInstants(`${day}T00:00`)[0];
+      const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+      const entries = shifts.filter((shift) => (!driver || shift.driver === driver) &&
+        shift.startAt < dayEnd && shift.endAt > dayStart).map(({ driver, startAt, endAt }) => {
+        const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
+        const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
+        return element('li', label(driver, `${from}–${to}`), 'shift-chip');
+      });
+      for (const off of daysOff) {
+        if (off.day === day && (!driver || off.driver === driver)) {
+          entries.push(element('li', label(off.driver, 'Celý den nemůže'), 'shift-chip shift-off'));
+        }
+      }
+      if (!entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
+      const list = element('ul', '', 'shift-calendar-entries');
+      const limit = view === 'month' ? 3 : entries.length;
+      list.append(...entries.slice(0, limit));
+      if (entries.length > limit) {
+        list.append(element('li', `+ další ${entries.length - limit}`, 'shift-calendar-more'));
+      }
+      cell.append(dayButton, list);
+      grid.append(cell);
+    }
+    if (hasFocus) activeButton?.focus();
+  }
+
+  async function refresh() {
+    const request = ++version;
+    for (const [value, control] of viewButtons) control.setAttribute('aria-pressed', String(value === view));
+    if (!input.value) {
+      title.textContent = '';
+      status.textContent = 'Vyberte den.';
+      grid.replaceChildren();
+      result = null;
+      return;
+    }
+    const { start, end } = calendarPeriod(input.value, view);
+    title.textContent = view === 'month' ? monthFormat.format(utcDate(start))
+      : view === 'week' ? `${shortFormat.format(utcDate(start))} – ${shortFormat.format(utcDate(shiftDay(end, -1)))} ${utcDate(shiftDay(end, -1)).getUTCFullYear()}`
+      : dayFormat.format(utcDate(start));
+    status.classList.remove('error');
+    status.textContent = 'Načítám směny…';
+    const samePeriod = result?.start === start && result?.end === end && result?.view === view;
+    if (samePeriod) render();
+    else {
+      result = null;
+      grid.replaceChildren();
+    }
+    try {
+      const data = await load(start, end);
+      if (request !== version) return;
+      result = { ...data, start, end, view };
+      onDrivers?.(data.drivers);
+      render();
+      status.textContent = '';
+    } catch (error) {
+      if (request !== version) return;
+      result = null;
+      grid.replaceChildren();
+      status.textContent = error.message;
+      status.classList.add('error');
+      onError(error);
+    }
+  }
+
+  return {
+    refresh, render,
+    reset() {
+      version++;
+      result = null;
+      title.textContent = status.textContent = '';
+      grid.replaceChildren();
+    },
+  };
+}

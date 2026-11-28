@@ -11,6 +11,7 @@ const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/calendar.js', ['calendar.js', 'text/javascript']],
+  ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
 ].map(([path, [file, type]]) => [path, {
   type: `${type}; charset=utf-8`,
@@ -428,6 +429,27 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'GET /api/drivers':
           requireRole(user, 'owner');
           return send(res, 200, (await activeDrivers()).map(({ username, name }) => ({ username, name })));
+        case 'GET /api/driver-calendar-overview':
+        case 'GET /api/owner-calendar-overview': {
+          const owner = path === '/api/owner-calendar-overview';
+          requireRole(user, owner ? 'owner' : 'driver');
+          const params = new URLSearchParams(query);
+          const from = dateOnly(params.get('from'));
+          const to = dateOnly(params.get('to'));
+          if (to <= from || Date.parse(to) - Date.parse(from) > 31 * 86400000) {
+            throw new HttpError(400, 'Přehled může zobrazit nejvýše 31 dní.');
+          }
+          const overview = store.calendarOverview(from, to, dayBounds(from).start, dayBounds(to).start,
+            owner ? null : user.username);
+          const drivers = owner ? await activeDrivers() : [{ username: user.username, name: user.name }];
+          const names = new Map(drivers.map(({ username, name }) => [username, name]));
+          for (const { driver } of [...overview.shifts, ...overview.daysOff]) {
+            if (!names.has(driver)) names.set(driver, driver);
+          }
+          return send(res, 200, {
+            ...overview, drivers: [...names].map(([username, name]) => ({ username, name })),
+          });
+        }
         case 'GET /api/owner-calendar': {
           requireRole(user, 'owner');
           const { day, start, end } = calendarBounds(query);
