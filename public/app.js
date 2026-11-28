@@ -12,6 +12,9 @@ const bookingDay = byId('booking-day');
 const bookingSlot = byId('booking-slot');
 const bookingButton = byId('booking').querySelector('button[type="submit"]');
 const driverDay = byId('driver-day');
+const dayAvailabilityForm = byId('day-availability');
+const dayAvailabilityMode = byId('day-availability-mode');
+const dayAvailabilityRows = byId('day-availability-rows');
 const ownerDay = byId('owner-day');
 const ownerDriver = byId('owner-driver');
 const today = localDay(Date.now());
@@ -147,6 +150,8 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('owner-calendar').replaceChildren();
   ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
   byId('shift').reset();
+  dayAvailabilityForm.hidden = true;
+  dayAvailabilityRows.replaceChildren();
   byId('create-driver').reset();
   byId('phone-booking').reset();
   const phoneSection = byId('phone-section');
@@ -176,6 +181,7 @@ async function loadShifts() {
   const version = accountVersion;
   const request = ++calendarVersion;
   const day = driverDay.value;
+  dayAvailabilityForm.hidden = true;
   byId('shift-list').replaceChildren();
   byId('driver-jobs').replaceChildren();
   if (!day) {
@@ -184,6 +190,7 @@ async function loadShifts() {
   }
   const { shifts, bookings } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
   if (version !== accountVersion || request !== calendarVersion) return;
+  if (day >= localDay(Date.now())) loadDayAvailability(day, shifts);
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
     item.className = 'account';
@@ -217,6 +224,62 @@ async function loadShifts() {
   }
   byId('driver-jobs').replaceChildren(...bookings.map((booking) => listItem(bookingDescription(booking))));
   if (!bookings.length) byId('driver-jobs').append(listItem('V tento den nemáte žádnou přidělenou jízdu.'));
+}
+
+function updateDayAvailability() {
+  const mode = dayAvailabilityMode.value;
+  const ranges = byId('day-availability-ranges');
+  ranges.hidden = ranges.disabled = mode === 'all-day';
+  byId('day-availability-legend').textContent = mode === 'unavailable' ? 'Kdy nemůžu jezdit' : 'Kdy můžu jezdit';
+  const count = dayAvailabilityRows.children.length;
+  byId('add-availability-range').disabled = count >= 48;
+  const empty = byId('day-availability-empty');
+  empty.hidden = count > 0;
+  empty.textContent = mode === 'unavailable' ? 'Bez zadaného úseku jste dostupní celý den.' : 'Bez zadaného úseku nejste dostupní.';
+}
+
+function appendAvailabilityRange(from = '', to = '') {
+  const row = document.createElement('div');
+  row.className = 'availability-row';
+  for (const [name, title, value] of [['from', 'Od', from], ['to', 'Do', to]]) {
+    const label = document.createElement('label');
+    label.textContent = title;
+    const input = document.createElement('input');
+    input.type = 'time';
+    input.name = name;
+    input.value = value;
+    input.required = true;
+    label.append(input);
+    row.append(label);
+  }
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'secondary';
+  remove.textContent = 'Odebrat úsek';
+  remove.addEventListener('click', () => {
+    row.remove();
+    updateDayAvailability();
+    byId('add-availability-range').focus();
+  });
+  row.append(remove);
+  dayAvailabilityRows.append(row);
+  return row;
+}
+
+function loadDayAvailability(day, shifts) {
+  dayAvailabilityRows.replaceChildren();
+  const dayStart = pragueInstants(`${day}T00:00`)[0];
+  const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+  const allDay = shifts.some(({ startAt, endAt }) => startAt <= dayStart && endAt >= dayEnd);
+  dayAvailabilityMode.value = allDay ? 'all-day' : 'available';
+  if (!allDay) {
+    for (const { startAt, endAt } of shifts) {
+      appendAvailabilityRange(startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5),
+        endAt >= dayEnd ? '00:00' : localMinute(endAt).slice(-5));
+    }
+  }
+  updateDayAvailability();
+  dayAvailabilityForm.hidden = false;
 }
 
 function listItem(text) {
@@ -380,6 +443,35 @@ bindForm('shift', async (form) => {
   try {
     await loadShifts();
     if (version === accountVersion) message('shift-status', 'Směna byla přidána.');
+  } catch (error) {
+    accountError('shift-status', error, version);
+  }
+});
+
+dayAvailabilityMode.addEventListener('change', () => {
+  dayAvailabilityRows.replaceChildren();
+  if (dayAvailabilityMode.value !== 'all-day') appendAvailabilityRange();
+  updateDayAvailability();
+});
+byId('add-availability-range').addEventListener('click', () => {
+  appendAvailabilityRange().querySelector('input').focus();
+  updateDayAvailability();
+});
+bindForm('day-availability', async () => {
+  const date = driverDay.value;
+  const mode = dayAvailabilityMode.value;
+  const ranges = mode === 'all-day' ? [] : [...dayAvailabilityRows.children].map((row) => ({
+    from: row.querySelector('[name="from"]').value,
+    to: row.querySelector('[name="to"]').value,
+  }));
+  if (!window.confirm(`Nahradit dostupnost pro ${date.split('-').reverse().join('. ')}?`)) return;
+  const version = accountVersion;
+  message('shift-status');
+  try {
+    await api('driver-calendar', 'PUT', { date, mode, ranges });
+    if (version !== accountVersion || driverDay.value !== date) return;
+    await loadShifts();
+    if (version === accountVersion && driverDay.value === date) message('shift-status', 'Dostupnost dne byla uložena.');
   } catch (error) {
     accountError('shift-status', error, version);
   }

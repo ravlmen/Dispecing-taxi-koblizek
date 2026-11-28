@@ -63,13 +63,33 @@
           <label>Den v kalendáři <input type="date" id="driver-day" required></label>
           <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
         </div>
-        <h3>Přidat směnu</h3>
-        <p>Směnu můžete naplánovat i rok dopředu.</p>
-        <form id="shift">
-          <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
-          <label>Konec směny <input type="datetime-local" name="endAt" required></label>
-          <div class="actions"><button type="submit">Přidat směnu</button></div>
+        <form id="day-availability" class="day-availability" hidden>
+          <h3>Dostupnost ve vybraný den</h3>
+          <label>Režim dostupnosti
+            <select id="day-availability-mode">
+              <option value="available">Můžu jen v zadaných časech</option>
+              <option value="all-day">Můžu celý den</option>
+              <option value="unavailable">Můžu celý den kromě zadaných časů</option>
+            </select>
+          </label>
+          <fieldset id="day-availability-ranges">
+            <legend id="day-availability-legend">Kdy můžu jezdit</legend>
+            <div id="day-availability-rows"></div>
+            <button type="button" class="secondary" id="add-availability-range">Přidat časový úsek</button>
+            <p id="day-availability-empty">Bez zadaného úseku nejste dostupní.</p>
+            <p>Pro konec dne zadejte v poli „Do“ čas 00:00.</p>
+          </fieldset>
+          <p>Uložením nahradíte dostupnost vybraného dne. U dnešního dne se mění jen zbývající čas.</p>
+          <div class="actions"><button type="submit">Uložit dostupnost dne</button></div>
         </form>
+        <details>
+          <summary>Přidat samostatnou směnu (i přes půlnoc)</summary>
+          <form id="shift">
+            <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
+            <label>Konec směny <input type="datetime-local" name="endAt" required></label>
+            <div class="actions"><button type="submit">Přidat směnu</button></div>
+          </form>
+        </details>
         <p class="message" id="shift-status" role="status"></p>
         <h3>Směny ve vybraný den</h3>
         <ul id="shift-list" class="shift-list"></ul>

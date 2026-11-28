@@ -111,6 +111,21 @@ export function openStore(filename) {
     )
     RETURNING id, start_at AS startAt, end_at AS endAt
   `);
+  const touchingShifts = db.prepare(`
+    SELECT id, start_at AS startAt, end_at AS endAt
+    FROM shifts WHERE driver = ? AND start_at <= ? AND end_at >= ?
+  `);
+  const deleteShift = db.prepare('DELETE FROM shifts WHERE id = ?');
+  const insertShift = db.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
+  const uncoveredBooking = db.prepare(`
+    SELECT b.id FROM bookings AS b
+    WHERE b.driver = ? AND COALESCE(b.busy_from, b.pickup_at) < ? AND b.end_at > ?
+      AND NOT EXISTS (
+        SELECT 1 FROM shifts AS s WHERE s.driver = b.driver
+          AND s.start_at <= COALESCE(b.busy_from, b.pickup_at) AND s.end_at >= b.end_at
+      )
+    LIMIT 1
+  `);
   const getFutureShift = db.prepare('SELECT id FROM shifts WHERE id = ? AND driver = ? AND start_at > ?');
   const removeShift = db.prepare(`
     DELETE FROM shifts WHERE id = ? AND driver = ? AND start_at > ?
@@ -142,6 +157,42 @@ export function openStore(filename) {
     shifts: (driver) => shifts.all(driver),
     dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),
     addShift: (driver, start, end) => addShift.get(driver, start, end, driver, end, start),
+    replaceDayShifts(driver, start, end, intervals) {
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const existing = touchingShifts.all(driver, end, start);
+        const next = [...intervals];
+        for (const shift of existing) {
+          if (shift.startAt < start) next.push({ startAt: shift.startAt, endAt: start });
+          if (shift.endAt > end) next.push({ startAt: end, endAt: shift.endAt });
+        }
+        next.sort((a, b) => a.startAt.localeCompare(b.startAt));
+        const merged = [];
+        for (const interval of next) {
+          const previous = merged.at(-1);
+          if (!previous || previous.endAt < interval.startAt) merged.push({ ...interval });
+          else if (previous.endAt < interval.endAt) previous.endAt = interval.endAt;
+        }
+        const sameRange = (a, b) => a.startAt === b.startAt && a.endAt === b.endAt;
+        for (const interval of merged) {
+          if (!existing.some((shift) => sameRange(shift, interval))) {
+            insertShift.run(driver, interval.startAt, interval.endAt);
+          }
+        }
+        for (const shift of existing) {
+          if (!merged.some((interval) => sameRange(shift, interval))) deleteShift.run(shift.id);
+        }
+        if (uncoveredBooking.get(driver, end, start)) {
+          db.exec('ROLLBACK');
+          return false;
+        }
+        db.exec('COMMIT');
+        return true;
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
     removeShift: (id, driver, now) => {
       if (removeShift.run(id, driver, now).changes === 1) return 'removed';
       return getFutureShift.get(id, driver, now) ? 'booked' : 'missing';

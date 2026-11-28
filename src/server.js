@@ -135,12 +135,55 @@ function appRidePayload(value) {
   });
 }
 
-function calendarBounds(query) {
-  const day = dateOnly(new URLSearchParams(query).get('date'));
+function dayBounds(value) {
+  const day = dateOnly(value);
   const start = pragueInstants(`${day}T00:00`)[0];
   const end = pragueInstants(`${shiftDay(day)}T00:00`)[0];
   if (!start || !end) throw new HttpError(400, 'Vyberte platný den.');
   return { day, start, end };
+}
+
+function calendarBounds(query) {
+  return dayBounds(new URLSearchParams(query).get('date'));
+}
+
+function dayAvailability({ day, start, end }, mode, ranges) {
+  if (!['available', 'all-day', 'unavailable'].includes(mode) ||
+      !Array.isArray(ranges) || ranges.length > 48 || (mode === 'all-day' && ranges.length)) {
+    throw new HttpError(400, 'Vyberte režim dostupnosti a zadejte nejvýše 48 časových úseků.');
+  }
+  if (mode === 'all-day') return [{ startAt: start, endAt: end }];
+  const toInstant = (time, isEnd) => {
+    if (typeof time !== 'string' || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time)) {
+      throw new HttpError(400, 'U každého úseku vyplňte platný čas od a do.');
+    }
+    if (isEnd && time === '00:00') return end;
+    const instants = pragueInstants(`${day}T${time}`);
+    if (instants.length !== 1) {
+      throw new HttpError(400, `Čas ${time} je kvůli změně času nejednoznačný nebo neexistuje. Zvolte jinou hranici úseku.`);
+    }
+    return instants[0];
+  };
+  const intervals = ranges.map((range) => {
+    const startAt = toInstant(range?.from, false);
+    const endAt = toInstant(range?.to, true);
+    if (endAt <= startAt) throw new HttpError(400, 'Konec úseku musí být po jeho začátku. Pro konec dne zadejte 00:00.');
+    return { startAt, endAt };
+  }).sort((a, b) => a.startAt.localeCompare(b.startAt));
+  for (let i = 1; i < intervals.length; i++) {
+    if (intervals[i - 1].endAt > intervals[i].startAt) {
+      throw new HttpError(400, 'Časové úseky se nesmí překrývat.');
+    }
+  }
+  if (mode === 'available') return intervals;
+  const available = [];
+  let cursor = start;
+  for (const { startAt, endAt } of intervals) {
+    if (cursor < startAt) available.push({ startAt: cursor, endAt: startAt });
+    cursor = endAt;
+  }
+  if (cursor < end) available.push({ startAt: cursor, endAt: end });
+  return available;
 }
 
 function freeIntervals(shifts, bookings, start, end) {
@@ -432,6 +475,21 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'GET /api/shifts':
           requireRole(user, 'driver');
           return send(res, 200, store.shifts(user.username));
+        case 'PUT /api/driver-calendar': {
+          requireRole(user, 'driver');
+          const body = await readJson(req);
+          const bounds = dayBounds(body.date);
+          const nextMinute = new Date(Math.ceil(Date.parse(clock()) / 60000) * 60000).toISOString();
+          const editableFrom = bounds.start < nextMinute ? nextMinute : bounds.start;
+          if (editableFrom >= bounds.end) throw new HttpError(400, 'Dostupnost v minulosti nelze měnit.');
+          const intervals = dayAvailability(bounds, body.mode, body.ranges)
+            .filter(({ endAt }) => endAt > editableFrom)
+            .map(({ startAt, endAt }) => ({ startAt: startAt < editableFrom ? editableFrom : startAt, endAt }));
+          if (!store.replaceDayShifts(user.username, editableFrom, bounds.end, intervals)) {
+            throw new HttpError(409, 'Dostupnost nebyla změněna: musí pokrývat celý čas již přidělených rezervací.');
+          }
+          return send(res, 204);
+        }
         case 'POST /api/shifts': {
           requireRole(user, 'driver');
           const body = await readJson(req);

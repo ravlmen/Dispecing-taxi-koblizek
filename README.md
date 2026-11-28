@@ -20,6 +20,8 @@ Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start v
 
 Rezervační kalendář nabízí začátky po 30 minutách nejvýše 90 dní dopředu. Řidič musí mít směnu na celou dobu jízdy a nesmí mít rezervaci, která se překrývá. Výchozí testovací délka jízdy je 60 minut; lze ji změnit přes `TAXI_RIDE_MINUTES` (15–720 minut). Změna nemění trvání již uložených rezervací. Staré rezervace z doby před zavedením přidělování se zobrazují jako nepřidělené a neblokují směny.
 
+V části **Řidiči → Můj kalendář** vyberte den. V režimu **Můžu jen v zadaných časech** můžete přidat více úseků (např. 14:00–15:00 a 17:00–19:00); prázdný seznam znamená nedostupnost. V režimu **Můžu celý den kromě zadaných časů** naopak zadávejte přestávky. Můžete také vybrat **Můžu celý den** bez zadávání času. Výsledné směny uvidí i majitel. Uložení po potvrzení nahradí dostupnost jen ve vybraném dni, u dnešního dne pouze ve zbývajícím čase. Pokud by změna nechala existující rezervaci mimo směnu, nic se neuloží. Pro jednotlivou směnu přes půlnoc je dál k dispozici samostatný formulář.
+
 ## Propojení s webem a aplikací
 
 Web Taxi Koblížek už odkazuje na `app.taxikoblizek.cz`. Tlačítko **Objednat na později** zatím uvidí jen přihlášený zákazník v majitelem povoleném režimu DEMO. Server aplikace spočítá cenu a časy přes Mapy.com a požádá dispečink o dostupné termíny a přidělení řidiče. Rezervace je označena **DEMO** a skutečně blokuje směnu od odjezdu na přistavení až po návrat z místa vysazení na stejnou základnu. Návrat se do testovací ceny nezapočítává. Po vypnutí režimu DEMO testovací zápis v kalendáři zůstává, ale aplikace jej řidiči v době vypnutí nenabídne.

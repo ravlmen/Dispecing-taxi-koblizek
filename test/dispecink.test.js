@@ -221,6 +221,81 @@ test('Prague calendars follow spring and autumn clock changes', () => {
   assert.equal(slotsOn('2026-10-25').length, 50);
 });
 
+test('day availability replaces multiple shifts, a full day, or the complement of breaks', async (t) => {
+  const { request, login } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
+  const cookie = await login('driver1');
+  const owner = await login('owner');
+  const date = '2027-03-28';
+  const save = (mode, ranges = [], auth = cookie) => request('/api/driver-calendar', {
+    method: 'PUT', cookie: auth, body: { date, mode, ranges },
+  });
+  const calendar = async () => (await (await request(`/api/driver-calendar?date=${date}`, { cookie })).json()).shifts
+    .map(({ startAt, endAt }) => [startAt, endAt]);
+  assert.equal((await save('all-day', [], owner)).status, 403);
+  assert.equal((await save('available', [{ from: '02:30', to: '04:00' }])).status, 400);
+  assert.equal((await save('available', [{ from: '14:00', to: '16:00' }, { from: '15:00', to: '17:00' }])).status, 400);
+  assert.equal((await save('available', [{ from: '17:00', to: '19:00' }, { from: '14:00', to: '15:00' }])).status, 204);
+  assert.deepEqual(await calendar(), [
+    ['2027-03-28T12:00:00.000Z', '2027-03-28T13:00:00.000Z'],
+    ['2027-03-28T15:00:00.000Z', '2027-03-28T17:00:00.000Z'],
+  ]);
+  assert.equal((await save('all-day')).status, 204);
+  assert.deepEqual(await calendar(), [['2027-03-27T23:00:00.000Z', '2027-03-28T22:00:00.000Z']]);
+  assert.equal((await save('unavailable', [{ from: '14:00', to: '15:00' }, { from: '22:00', to: '00:00' }])).status, 204);
+  const { drivers } = await (await request(`/api/owner-calendar?date=${date}`, { cookie: owner })).json();
+  assert.deepEqual(drivers.find(({ username }) => username === 'driver1').free.map(({ startAt, endAt }) => [startAt, endAt]), [
+    ['2027-03-27T23:00:00.000Z', '2027-03-28T12:00:00.000Z'],
+    ['2027-03-28T13:00:00.000Z', '2027-03-28T20:00:00.000Z'],
+  ]);
+  assert.equal((await save('available')).status, 204);
+  assert.deepEqual(await calendar(), []);
+});
+
+test('replacing one day preserves neighboring days and rolls back if any reservation loses coverage', async (t) => {
+  const { request, login } = await listen(t);
+  const cookie = await login('driver1');
+  const date = shiftDay(tomorrow());
+  const dayStart = slotsOn(date)[0];
+  const dayEnd = slotsOn(shiftDay(date))[0];
+  const startAt = addMinutes(dayStart, -120);
+  const endAt = addMinutes(dayEnd, 120);
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
+  const pickupAt = addMinutes(dayStart, 30);
+  assert.equal((await request('/api/phone-bookings', { method: 'POST', cookie, body: {
+    ...booking(pickupAt), startAt: addMinutes(dayStart, -30), endAt: addMinutes(dayStart, 90),
+  } })).status, 201);
+  const saveBreak = (from, to) => request('/api/driver-calendar', {
+    method: 'PUT', cookie, body: { date, mode: 'unavailable', ranges: [{ from, to }] },
+  });
+  const shifts = async () => (await (await request('/api/shifts', { cookie })).json())
+    .map((shift) => [shift.startAt, shift.endAt]);
+  assert.equal((await saveBreak('00:00', '01:00')).status, 409);
+  assert.deepEqual(await shifts(), [[startAt, endAt]]);
+  assert.equal((await saveBreak('14:00', '15:00')).status, 204);
+  assert.deepEqual(await shifts(), [
+    [startAt, addMinutes(dayStart, 840)],
+    [addMinutes(dayStart, 900), endAt],
+  ]);
+});
+
+test('editing today preserves elapsed shifts and rejects edits to a past day', async (t) => {
+  const date = tomorrow();
+  const dayStart = slotsOn(date)[0];
+  const cutoff = addMinutes(dayStart, 600);
+  const { request, login } = await listen(t, ':memory:', null, { clock: () => cutoff });
+  const cookie = await login('driver1');
+  const endAt = addMinutes(dayStart, 720);
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt: dayStart, endAt } })).status, 201);
+  const save = (date) => request('/api/driver-calendar', {
+    method: 'PUT', cookie, body: { date, mode: 'available', ranges: [] },
+  });
+  assert.equal((await save(shiftDay(date, -1))).status, 400);
+  assert.equal((await save(date)).status, 204);
+  const [shift] = await (await request('/api/shifts', { cookie })).json();
+  assert.equal(shift.startAt, dayStart);
+  assert.equal(shift.endAt, cutoff);
+});
+
 test('integrated reservations block the driver from departure through return to base', async (t) => {
   const integrationKey = 'test-secret';
   let now = new Date().toISOString();
