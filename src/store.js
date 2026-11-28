@@ -24,20 +24,84 @@ export function openStore(filename) {
     ) STRICT;
     CREATE INDEX IF NOT EXISTS shifts_driver_start ON shifts (driver, start_at);
     CREATE INDEX IF NOT EXISTS bookings_pickup ON bookings (pickup_at, id);
-  `);
 
+    CREATE TABLE IF NOT EXISTS drivers (
+      username TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      digest TEXT NOT NULL
+    ) STRICT;
+  `);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const columns = db.prepare('PRAGMA table_info(bookings)').all();
+    if (!columns.some(({ name }) => name === 'driver')) db.exec('ALTER TABLE bookings ADD COLUMN driver TEXT');
+    if (!columns.some(({ name }) => name === 'end_at')) db.exec('ALTER TABLE bookings ADD COLUMN end_at TEXT');
+    if (!columns.some(({ name }) => name === 'dropoff_at')) db.exec('ALTER TABLE bookings ADD COLUMN dropoff_at TEXT');
+    if (!columns.some(({ name }) => name === 'busy_from')) db.exec('ALTER TABLE bookings ADD COLUMN busy_from TEXT');
+    if (!columns.some(({ name }) => name === 'price_czk')) db.exec('ALTER TABLE bookings ADD COLUMN price_czk INTEGER');
+    if (!columns.some(({ name }) => name === 'request_id')) db.exec('ALTER TABLE bookings ADD COLUMN request_id TEXT');
+    if (!columns.some(({ name }) => name === 'source')) db.exec("ALTER TABLE bookings ADD COLUMN source TEXT NOT NULL DEFAULT 'calendar'");
+    if (!columns.some(({ name }) => name === 'note')) db.exec("ALTER TABLE bookings ADD COLUMN note TEXT NOT NULL DEFAULT ''");
+    if (!columns.some(({ name }) => name === 'app_payload')) db.exec('ALTER TABLE bookings ADD COLUMN app_payload TEXT');
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
+    db.exec('COMMIT');
+  } catch (error) {
+    db.exec('ROLLBACK');
+    db.close();
+    throw error;
+  }
+
+  const eligible = `
+    SELECT s.driver FROM shifts AS s
+    WHERE s.start_at <= :start AND s.end_at >= :end
+      AND (:allowed IS NULL OR s.driver IN (SELECT value FROM json_each(:allowed)))
+      AND (:allowed IS NOT NULL OR s.driver IN (SELECT value FROM json_each(:legacy))
+           OR EXISTS (SELECT 1 FROM drivers AS d WHERE d.username = s.driver))
+      AND NOT EXISTS (
+        SELECT 1 FROM bookings AS b
+        WHERE b.driver = s.driver AND COALESCE(b.busy_from, b.pickup_at) < :end AND b.end_at > :start
+      )
+    ORDER BY (SELECT MAX(b.id) FROM bookings AS b WHERE b.driver = s.driver), s.driver
+    LIMIT 1
+  `;
+  const available = db.prepare(`SELECT EXISTS (${eligible}) AS free`);
   const book = db.prepare(`
-    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at)
-    VALUES (?, ?, ?, ?, ?, ?) RETURNING id
+    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload)
+    SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver, :end, :start,
+           :price, :requestId, :dropoffAt, :source, :note, :appPayload
+    FROM (${eligible}) WHERE true ON CONFLICT(request_id) DO NOTHING RETURNING id
   `);
-  const bookings = db.prepare(`
+  const previous = db.prepare('SELECT id, pickup_at AS pickupAt FROM bookings WHERE request_id = ?');
+  const bookingProjection = `
     SELECT id, customer, phone, pickup, destination, pickup_at AS pickupAt,
-           created_at AS createdAt
-    FROM bookings ORDER BY pickup_at, id
+           created_at AS createdAt, driver, end_at AS endAt, dropoff_at AS dropoffAt,
+           COALESCE(busy_from, pickup_at) AS busyFrom, price_czk AS priceCzk, source, note
+    FROM bookings
+  `;
+  const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
+  const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
+  const dueBookings = db.prepare(`
+    SELECT id, request_id AS requestId, app_payload AS payload, customer, phone, pickup, destination,
+           pickup_at AS pickupAt, busy_from AS busyFrom, price_czk AS priceCzk
+    FROM bookings WHERE driver = ? AND source IN ('app', 'app-demo') AND app_payload IS NOT NULL
+      AND busy_from <= ? AND end_at > ? ORDER BY busy_from, id
   `);
+  const calendarBookings = db.prepare(`${bookingProjection}
+    WHERE COALESCE(busy_from, pickup_at) < ?
+      AND (end_at > ? OR (end_at IS NULL AND pickup_at >= ?))
+    ORDER BY pickup_at, id`);
   const shifts = db.prepare(`
     SELECT id, start_at AS startAt, end_at AS endAt
     FROM shifts WHERE driver = ? ORDER BY start_at, id
+  `);
+  const dayShifts = db.prepare(`
+    SELECT id, start_at AS startAt, end_at AS endAt
+    FROM shifts WHERE driver = ? AND start_at < ? AND end_at > ? ORDER BY start_at, id
+  `);
+  const calendarShifts = db.prepare(`
+    SELECT id, driver, start_at AS startAt, end_at AS endAt
+    FROM shifts WHERE start_at < ? AND end_at > ? ORDER BY start_at, id
   `);
   const addShift = db.prepare(`
     INSERT INTO shifts (driver, start_at, end_at)
@@ -47,14 +111,41 @@ export function openStore(filename) {
     )
     RETURNING id, start_at AS startAt, end_at AS endAt
   `);
-  const removeShift = db.prepare('DELETE FROM shifts WHERE id = ? AND driver = ? AND start_at > ?');
+  const getFutureShift = db.prepare('SELECT id FROM shifts WHERE id = ? AND driver = ? AND start_at > ?');
+  const removeShift = db.prepare(`
+    DELETE FROM shifts WHERE id = ? AND driver = ? AND start_at > ?
+      AND NOT EXISTS (
+        SELECT 1 FROM bookings AS b
+        WHERE b.driver = shifts.driver AND COALESCE(b.busy_from, b.pickup_at) < shifts.end_at AND b.end_at > shifts.start_at
+      )
+  `);
+  const driver = db.prepare('SELECT username, name, digest FROM drivers WHERE username = ?');
+  const drivers = db.prepare('SELECT username, name FROM drivers ORDER BY name, username');
+  const addDriver = db.prepare('INSERT INTO drivers VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING username, name');
 
   return {
-    book: (data, now) => book.get(data.customer, data.phone, data.pickup, data.destination, data.pickupAt, now),
+    available: (start, end, legacy, allowed = null) => available.get({ start, end, legacy, allowed }).free === 1,
+    book: ({ customer, phone, pickup, destination, pickupAt }, start, end, now, legacy, price = null, requestId = null, dropoffAt = null,
+      { allowed = null, source = 'calendar', note = '', appPayload = null } = {}) =>
+      book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload }),
+    dueBookings: (driver, now) => dueBookings.all(driver, now, now).map(({ payload, ...booking }) => ({
+      ...booking, ...JSON.parse(payload),
+    })),
+    previous: (requestId) => previous.get(requestId),
     bookings: () => bookings.all(),
+    driverBookings: (username, start, end) => driverBookings.all(username, end, start),
+    calendarBookings: (start, end) => calendarBookings.all(end, start, start),
+    calendarShifts: (start, end) => calendarShifts.all(end, start),
+    driver: (username) => driver.get(username),
+    drivers: () => drivers.all(),
+    addDriver: (username, name, digest) => addDriver.get(username, name, digest),
     shifts: (driver) => shifts.all(driver),
+    dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),
     addShift: (driver, start, end) => addShift.get(driver, start, end, driver, end, start),
-    removeShift: (id, driver, now) => removeShift.run(id, driver, now).changes === 1,
+    removeShift: (id, driver, now) => {
+      if (removeShift.run(id, driver, now).changes === 1) return 'removed';
+      return getFutureShift.get(id, driver, now) ? 'booked' : 'missing';
+    },
     close: () => db.close(),
   };
 }

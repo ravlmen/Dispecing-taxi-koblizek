@@ -3,11 +3,14 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { addMinutes, bookingDays, localDay, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { openStore } from './store.js';
+import { createStaffClient } from './staff.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
 ].map(([path, [file, type]]) => [path, {
   type: `${type}; charset=utf-8`,
@@ -16,6 +19,7 @@ const assets = new Map([
 
 const sessionSeconds = 8 * 60 * 60;
 const loopback = '127.0.0.1';
+const demoPhone = '999000000001';
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -74,6 +78,23 @@ function timestamp(value, label) {
   return value;
 }
 
+function dateOnly(value) {
+  if (typeof value !== 'string' || !/^[1-9]\d{3}-\d\d-\d\d$/.test(value)) {
+    throw new HttpError(400, 'Vyberte platný den.');
+  }
+  timestamp(`${value}T00:00:00.000Z`, 'Den');
+  return value;
+}
+
+function bookingDay(value, now) {
+  const day = dateOnly(value);
+  const today = localDay(now);
+  if (day < today || day > shiftDay(today, bookingDays)) {
+    throw new HttpError(400, `Jízdy lze objednat nejvýše ${bookingDays} dní dopředu.`);
+  }
+  return day;
+}
+
 function requireRole(user, role) {
   if (!user) throw new HttpError(401, 'Nejprve se přihlaste.');
   if (user.role !== role) throw new HttpError(403, 'K této části nemáte přístup.');
@@ -85,23 +106,93 @@ function sessionCookie(token, age, secure) {
 
 const codeHash = (code) => createHash('sha256').update(code).digest();
 
-export function createApp(filename, accounts, publicUrl = null) {
+function routeMinutes(value, minimum) {
+  if (!Number.isInteger(value) || value < minimum || value > 1440) {
+    throw new HttpError(400, 'Neplatná délka přistavení, jízdy nebo návratu.');
+  }
+  return value;
+}
+
+function driverList(value) {
+  if (!Array.isArray(value) || !value.length || value.length > 100 ||
+      value.some((name) => typeof name !== 'string' || !/^[a-z0-9][a-z0-9._-]{2,47}$/.test(name))) {
+    throw new HttpError(400, 'Neplatný seznam propojených řidičů.');
+  }
+  return JSON.stringify(value);
+}
+
+function appRidePayload(value) {
+  const point = (coordinates) => Array.isArray(coordinates) && coordinates.length === 2 &&
+    coordinates.every(Number.isFinite) && Math.abs(coordinates[0]) <= 180 && Math.abs(coordinates[1]) <= 90;
+  if (!value || value.email !== null ||
+      !Number.isSafeInteger(value.distanceMeters) || value.distanceMeters < 0 ||
+      !point(value.pickupCoordinates) || !point(value.destinationCoordinates)) {
+    throw new HttpError(400, 'Neplatné údaje pro převod online rezervace.');
+  }
+  return JSON.stringify({
+    email: null, distanceMeters: value.distanceMeters,
+    pickupCoordinates: value.pickupCoordinates, destinationCoordinates: value.destinationCoordinates,
+  });
+}
+
+function calendarBounds(query) {
+  const day = dateOnly(new URLSearchParams(query).get('date'));
+  const start = pragueInstants(`${day}T00:00`)[0];
+  const end = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+  if (!start || !end) throw new HttpError(400, 'Vyberte platný den.');
+  return { day, start, end };
+}
+
+function freeIntervals(shifts, bookings, start, end) {
+  const busy = bookings.filter(({ endAt }) => endAt)
+    .sort((a, b) => a.busyFrom.localeCompare(b.busyFrom));
+  const free = [];
+  for (const shift of shifts) {
+    let cursor = shift.startAt > start ? shift.startAt : start;
+    const limit = shift.endAt < end ? shift.endAt : end;
+    for (const { busyFrom, endAt } of busy) {
+      if (endAt <= cursor) continue;
+      if (busyFrom >= limit) break;
+      if (busyFrom > cursor) free.push({ startAt: cursor, endAt: busyFrom });
+      cursor = endAt;
+      if (cursor >= limit) break;
+    }
+    if (cursor < limit) free.push({ startAt: cursor, endAt: limit });
+  }
+  return free;
+}
+
+export function createApp(filename, accounts, publicUrl = null, {
+  duration = 60, aliases = [], integrationKey = '', clock = () => new Date().toISOString(), staff = null,
+} = {}) {
   const store = openStore(filename);
   const sessions = new Map();
+  const builtInDrivers = [...accounts].filter(([, account]) => account.role === 'driver')
+    .map(([username, { name }]) => ({ username, name }));
+  const legacyDrivers = JSON.stringify(builtInDrivers.map(({ username }) => username));
+  const allDrivers = () => [...builtInDrivers, ...store.drivers()];
+  async function activeDrivers() {
+    if (!staff) return allDrivers();
+    const upstream = await staff.request('GET', '/api/dispatch-staff/directory');
+    if (!upstream.ok) throw new HttpError(502, 'Seznam zaměstnanců z hlavní aplikace není dostupný.');
+    return (await upstream.json()).drivers;
+  }
+  const integrationDigest = integrationKey ? codeHash(`Bearer ${integrationKey}`) : null;
+  const allowedHosts = new Map((publicUrl ? [publicUrl, ...aliases] : []).map((url) => [url.host, url.origin]));
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
-      const path = req.url.split('?')[0];
+      const [path, query] = req.url.split('?', 2);
       // Render can use a different Host header for internal probes.
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
 
-      const authority = publicUrl?.host ?? `${loopback}:${server.address().port}`;
-      const origin = publicUrl?.origin ?? `http://${authority}`;
-      if (req.headers.host !== authority ||
-          (req.headers.origin && req.headers.origin !== origin)) {
+      const localHost = `${loopback}:${server.address().port}`;
+      const origin = publicUrl ? allowedHosts.get(req.headers.host)
+        : req.headers.host === localHost ? `http://${localHost}` : null;
+      if (!origin || (req.headers.origin && req.headers.origin !== origin)) {
         throw new HttpError(403, 'Použijte oficiální adresu dispečinku.');
       }
 
@@ -113,32 +204,126 @@ export function createApp(filename, accounts, publicUrl = null) {
 
       const token = req.headers.cookie?.match(/(?:^|;\s*)taxi_session=([a-f0-9]+)(?:;|$)/)?.[1];
       const current = sessions.get(token);
-      const user = current?.expires > Date.now() ? current.user : null;
+      let user = current?.expires > Date.now() ? current.user : null;
+      if (staff && user?.role === 'driver' && path !== '/api/logout' && path !== '/api/login' &&
+          !path.startsWith('/api/integration/')) {
+        const account = (await activeDrivers()).find(({ username }) => username === user.username);
+        if (!account || account.version !== current.staffVersion) {
+          sessions.delete(token);
+          user = null;
+        }
+      }
       const now = new Date().toISOString();
       const route = `${req.method} ${path}`;
+      if (staff?.matches(req.method, path)) {
+        requireRole(user, 'owner');
+        const hasBody = Boolean(req.headers['content-type'] || Number(req.headers['content-length']) || req.headers['transfer-encoding']);
+        const body = hasBody && ['POST', 'PUT'].includes(req.method) ? await readJson(req) : undefined;
+        const upstream = await staff.request(req.method, path, body, query);
+        const type = upstream.headers.get('content-type')?.split(';')[0];
+        const types = path === '/sprava-tymu' ? ['text/html']
+          : path.endsWith('.js') ? ['text/javascript', 'application/javascript']
+          : path.endsWith('.css') ? ['text/css'] : ['application/json'];
+        if (!types.includes(type) && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
+        const content = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, { 'Content-Type': `${type ?? 'application/json'}; charset=utf-8` });
+        return res.end(content);
+      }
 
       switch (route) {
         case 'GET /api/session':
-          return send(res, 200, { user });
+          return send(res, 200, { user, managedStaff: Boolean(staff) });
         case 'POST /api/login': {
           const { username, code } = await readJson(req);
-          const account = accounts.get(username);
-          if (!account || typeof code !== 'string' || !timingSafeEqual(codeHash(account.code), codeHash(code))) {
+          const legacyAccount = accounts.get(username);
+          const driver = !staff && typeof username === 'string' && !legacyAccount ? store.driver(username) : null;
+          let account = legacyAccount ?? (driver && { ...driver, role: 'driver' });
+          const digest = legacyAccount ? codeHash(legacyAccount.code) : driver && Buffer.from(driver.digest, 'hex');
+          let identity = username;
+          let staffVersion;
+          if (staff && account?.role !== 'owner') {
+            const upstream = await staff.request('POST', '/api/dispatch-staff/login', { username, password: code });
+            if (!upstream.ok) {
+              const { error } = await upstream.json();
+              throw new HttpError([401, 403, 429].includes(upstream.status) ? upstream.status : 502, error);
+            }
+            const authenticated = await upstream.json();
+            identity = authenticated.username;
+            staffVersion = authenticated.version;
+            account = { name: authenticated.name, role: 'driver' };
+          } else if (!account || typeof code !== 'string' || !timingSafeEqual(digest, codeHash(code))) {
             throw new HttpError(401, 'Nesprávné uživatelské jméno nebo kód.');
           }
           for (const [key, session] of sessions) {
             if (session.expires <= Date.now() || key === token) sessions.delete(key);
           }
           const id = randomBytes(32).toString('hex');
-          const user = { username, name: account.name, role: account.role };
-          sessions.set(id, { user, expires: Date.now() + sessionSeconds * 1000 });
-          return send(res, 200, { user }, { 'Set-Cookie': sessionCookie(id, sessionSeconds, publicUrl !== null) });
+          const user = { username: identity, name: account.name, role: account.role };
+          sessions.set(id, { user, staffVersion, expires: Date.now() + sessionSeconds * 1000 });
+          return send(res, 200, { user, managedStaff: Boolean(staff) }, { 'Set-Cookie': sessionCookie(id, sessionSeconds, publicUrl !== null) });
         }
         case 'POST /api/logout':
           await readJson(req);
           sessions.delete(token);
           return send(res, 204, null, { 'Set-Cookie': sessionCookie('', 0, publicUrl !== null) });
+        case 'GET /api/availability': {
+          if (publicUrl || integrationDigest) return send(res, 200, { slots: [], appOnly: true });
+          const day = bookingDay(new URLSearchParams(query).get('date'), now);
+          const slots = slotsOn(day).filter((at) => at > now && store.available(at, addMinutes(at, duration), legacyDrivers));
+          return send(res, 200, { date: day, slots });
+        }
+        case 'POST /api/integration/due':
+        case 'POST /api/integration/availability':
+        case 'POST /api/integration/bookings': {
+          if (!integrationDigest || !timingSafeEqual(integrationDigest, codeHash(req.headers.authorization ?? ''))) {
+            throw new HttpError(403, 'Propojení s rezervační aplikací není povolené.');
+          }
+          const body = await readJson(req);
+          if (path.endsWith('/due')) {
+            return send(res, 200, { bookings: store.dueBookings(text(body.driver, 'Řidič', 48), clock()) });
+          }
+          const allowed = driverList(body.drivers);
+          const approach = routeMinutes(body.approachMinutes, 0);
+          const ride = routeMinutes(body.rideMinutes, 1);
+          const returnMinutes = routeMinutes(body.returnMinutes, 0);
+          const currentTime = new Date().toISOString();
+          const start = (at) => addMinutes(at, -approach);
+          const end = (at) => addMinutes(at, ride + returnMinutes);
+          if (path.endsWith('/availability')) {
+            const date = bookingDay(body.date, currentTime);
+            return send(res, 200, { slots: slotsOn(date).filter((at) =>
+              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed)) });
+          }
+          if (body.phone !== demoPhone) throw new HttpError(403, 'Online rezervace jsou zatím dostupné jen v režimu DEMO.');
+          const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
+          const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
+          const existingResult = () => {
+            const previous = store.previous(requestId);
+            if (!previous) return null;
+            if (previous.pickupAt !== pickupAt) throw new HttpError(409, 'Pro tuto nabídku už byla vytvořena jiná rezervace.');
+            return { id: previous.id };
+          };
+          const existing = existingResult();
+          if (existing) return send(res, 200, existing);
+          const day = bookingDay(localDay(pickupAt), currentTime);
+          if (!slotsOn(day).includes(pickupAt) || start(pickupAt) <= currentTime) {
+            throw new HttpError(409, 'Termín už není dostupný.');
+          }
+          if (!Number.isSafeInteger(body.priceCzk) || body.priceCzk < 0) throw new HttpError(400, 'Neplatná cena.');
+          const data = {
+            pickupAt, customer: text(body.customer, 'Jméno', 100), phone: demoPhone,
+            pickup: text(body.pickup, 'Místo vyzvednutí', 200), destination: text(body.destination, 'Cíl', 200),
+          };
+          const result = store.book(data, start(pickupAt), end(pickupAt), currentTime, legacyDrivers,
+            body.priceCzk, requestId, addMinutes(pickupAt, ride),
+            { allowed, source: 'app-demo', appPayload: appRidePayload(body.appRide) });
+          if (result) return send(res, 201, result);
+          const retry = existingResult();
+          if (retry) return send(res, 200, retry);
+          throw new HttpError(409, 'Na tento čas už není volný řidič.');
+        }
         case 'POST /api/bookings': {
+          if (publicUrl || integrationDigest) throw new HttpError(403, 'Veřejné rezervace zatím nejsou dostupné.');
           const body = await readJson(req);
           const data = {
             customer: text(body.customer, 'Jméno', 100),
@@ -150,14 +335,100 @@ export function createApp(filename, accounts, publicUrl = null) {
           if (!/^\+?[\d ()-]+$/.test(data.phone) || !/^\d{7,15}$/.test(data.phone.replace(/\D/g, ''))) {
             throw new HttpError(400, 'Zadejte platné telefonní číslo (7 až 15 číslic).');
           }
-          if (data.pickupAt <= new Date().toISOString()) {
+          const submittedAt = new Date().toISOString();
+          if (data.pickupAt <= submittedAt) {
             throw new HttpError(400, 'Čas vyzvednutí musí být v budoucnosti.');
           }
-          return send(res, 201, store.book(data, now));
+          const day = bookingDay(localDay(data.pickupAt), submittedAt);
+          if (!slotsOn(day).includes(data.pickupAt)) {
+            throw new HttpError(400, 'Vyberte čas z rezervačního kalendáře.');
+          }
+          const reservation = store.book(data, data.pickupAt, addMinutes(data.pickupAt, duration), submittedAt, legacyDrivers);
+          if (!reservation) throw new HttpError(409, 'Na tento čas už není volný řidič. Vyberte jiný termín.');
+          return send(res, 201, reservation);
         }
-        case 'GET /api/bookings':
+        case 'GET /api/bookings': {
           requireRole(user, 'owner');
-          return send(res, 200, store.bookings());
+          const names = new Map([...allDrivers(), ...await activeDrivers()].map(({ username, name }) => [username, name]));
+          return send(res, 200, store.bookings().map((booking) => ({
+            ...booking,
+            driverName: names.get(booking.driver) ?? booking.driver,
+          })));
+        }
+        case 'POST /api/phone-bookings': {
+          if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
+          const body = await readJson(req);
+          const driver = user.role === 'driver' ? user.username : text(body.driver, 'Řidič', 48);
+          if (user.role === 'driver' && body.driver !== undefined && body.driver !== driver) {
+            throw new HttpError(403, 'Rezervaci můžete zadat jen do vlastního kalendáře.');
+          }
+          if (!(await activeDrivers()).some(({ username }) => username === driver)) throw new HttpError(400, 'Vyberte platného řidiče.');
+          const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
+          const start = timestamp(body.startAt, 'Začátek obsazení');
+          const end = timestamp(body.endAt, 'Konec obsazení');
+          const now = new Date().toISOString();
+          if (start <= now || start > pickupAt || pickupAt >= end) {
+            throw new HttpError(400, 'Začátek musí být v budoucnosti, nejpozději při vyzvednutí. Konec musí být po vyzvednutí.');
+          }
+          const data = {
+            pickupAt, customer: text(body.customer, 'Jméno', 100),
+            phone: text(body.phone, 'Telefon', 25), pickup: text(body.pickup, 'Místo vyzvednutí', 200),
+            destination: text(body.destination, 'Cíl', 200),
+          };
+          const note = body.note === undefined || body.note === '' ? '' : text(body.note, 'Poznámka', 400);
+          const result = store.book(data, start, end, now, legacyDrivers, null, null, null,
+            { allowed: JSON.stringify([driver]), source: 'phone', note });
+          if (!result) throw new HttpError(409, 'Řidič nemá směnu na celý zadaný čas nebo už má jinou rezervaci.');
+          return send(res, 201, result);
+        }
+        case 'GET /api/drivers':
+          requireRole(user, 'owner');
+          return send(res, 200, (await activeDrivers()).map(({ username, name }) => ({ username, name })));
+        case 'GET /api/owner-calendar': {
+          requireRole(user, 'owner');
+          const { day, start, end } = calendarBounds(query);
+          const drivers = new Map((await activeDrivers()).map(({ username, name }) =>
+            [username, { username, name, shifts: [], bookings: [] }]));
+          const getDriver = (username) => {
+            if (!drivers.has(username)) drivers.set(username, { username, name: username, shifts: [], bookings: [] });
+            return drivers.get(username);
+          };
+          for (const { driver, ...shift } of store.calendarShifts(start, end)) getDriver(driver).shifts.push(shift);
+          const unassigned = [];
+          for (const booking of store.calendarBookings(start, end)) {
+            if (booking.driver) getDriver(booking.driver).bookings.push(booking);
+            else unassigned.push(booking);
+          }
+          return send(res, 200, {
+            date: day,
+            drivers: [...drivers.values()].map((driver) => ({
+              ...driver, free: freeIntervals(driver.shifts, driver.bookings, start, end),
+            })),
+            unassigned,
+          });
+        }
+        case 'POST /api/drivers': {
+          requireRole(user, 'owner');
+          if (staff) throw new HttpError(403, 'Řidiče přidávejte v části Zaměstnanci a vozidla.');
+          const body = await readJson(req);
+          const username = text(body.username, 'Uživatelské jméno', 48).toLowerCase();
+          const name = text(body.name, 'Jméno řidiče', 100);
+          if (!/^[a-z0-9][a-z0-9._-]{2,47}$/.test(username)) {
+            throw new HttpError(400, 'Použijte 3 až 48 znaků bez diakritiky: písmena, číslice, tečku, podtržítko nebo pomlčku.');
+          }
+          const code = randomBytes(24).toString('base64url');
+          const driver = !accounts.has(username) && store.addDriver(username, name, codeHash(code).toString('hex'));
+          if (!driver) throw new HttpError(409, 'Toto uživatelské jméno se už používá.');
+          return send(res, 201, { ...driver, code });
+        }
+        case 'GET /api/driver-calendar': {
+          requireRole(user, 'driver');
+          const { start, end } = calendarBounds(query);
+          return send(res, 200, {
+            shifts: store.dayShifts(user.username, start, end),
+            bookings: store.driverBookings(user.username, start, end),
+          });
+        }
         case 'GET /api/shifts':
           requireRole(user, 'driver');
           return send(res, 200, store.shifts(user.username));
@@ -178,9 +449,9 @@ export function createApp(filename, accounts, publicUrl = null) {
           if (match) {
             requireRole(user, 'driver');
             const id = Number(match[1]);
-            if (Number.isSafeInteger(id) && store.removeShift(id, user.username, now)) {
-              return send(res, 204);
-            }
+            const result = Number.isSafeInteger(id) && store.removeShift(id, user.username, now);
+            if (result === 'removed') return send(res, 204);
+            if (result === 'booked') throw new HttpError(409, 'Směnu nelze zrušit: máte v ní přidělenou rezervaci.');
             throw new HttpError(404, 'Budoucí směna nebyla nalezena.');
           }
           throw new HttpError(404, 'Stránka nebo akce nebyla nalezena.');
@@ -198,11 +469,19 @@ export function createApp(filename, accounts, publicUrl = null) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   let publicUrl = null;
+  const aliases = [];
   if (process.env.RENDER === 'true') {
     if (!process.env.RENDER_EXTERNAL_URL) throw new Error('Na Renderu chybí RENDER_EXTERNAL_URL.');
     publicUrl = new URL(process.env.RENDER_EXTERNAL_URL);
     if (publicUrl.protocol !== 'https:' || publicUrl.href !== `${publicUrl.origin}/`) {
       throw new Error('RENDER_EXTERNAL_URL musí být veřejná HTTPS adresa bez cesty.');
+    }
+    if (process.env.TAXI_PUBLIC_URL) {
+      const url = new URL(process.env.TAXI_PUBLIC_URL);
+      if (url.protocol !== 'https:' || url.href !== `${url.origin}/`) {
+        throw new Error('TAXI_PUBLIC_URL musí být veřejná HTTPS adresa bez cesty.');
+      }
+      aliases.push(url);
     }
   }
   const accounts = new Map([
@@ -222,9 +501,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
 
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('PORT musí být 1 až 65535.');
+  const duration = Number(process.env.TAXI_RIDE_MINUTES ?? 60);
+  if (!Number.isInteger(duration) || duration < 15 || duration > 720) {
+    throw new Error('TAXI_RIDE_MINUTES musí být celé číslo od 15 do 720.');
+  }
   const data = process.env.TAXI_DATA_DIR ?? fileURLToPath(new URL('../data/', import.meta.url));
   mkdirSync(data, { recursive: true });
-  const server = createApp(join(data, 'taxi.sqlite'), accounts, publicUrl);
+  const integrationKey = process.env.TAXI_BOOKING_KEY ?? '';
+  if (integrationKey && !/^[A-Za-z0-9_-]{32,128}$/.test(integrationKey)) {
+    throw new Error('TAXI_BOOKING_KEY musí mít 32 až 128 znaků ve formátu base64url.');
+  }
+  const staff = process.env.TAXI_STAFF_URL || process.env.TAXI_STAFF_KEY
+    ? createStaffClient(process.env.TAXI_STAFF_URL, process.env.TAXI_STAFF_KEY) : null;
+  const server = createApp(join(data, 'taxi.sqlite'), accounts, publicUrl, { duration, aliases, integrationKey, staff });
   server.listen(port, publicUrl ? '0.0.0.0' : loopback, () => {
     console.log(`Taxi dispečink: ${publicUrl?.origin ?? `http://${loopback}:${port}`}`);
     if (!publicUrl) {

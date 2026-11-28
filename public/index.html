@@ -14,28 +14,34 @@
       <h1>Taxi dispečink</h1>
       <nav aria-label="Hlavní navigace">
         <a href="#objednavka" aria-current="page">Objednat jízdu</a>
-        <a href="#dispecink">Řidiči a majitel</a>
+        <a href="#ridici">Řidiči</a>
+        <a href="#majitel">Majitel</a>
       </nav>
     </div>
   </header>
   <main class="wrap">
     <section id="objednavka" class="panel">
       <h2>Objednat jízdu</h2>
-      <p>Zadejte trasu, čas vyzvednutí a kontakt. Časy zadávejte v místním čase svého zařízení.</p>
-      <form id="booking">
+      <p id="booking-instructions" hidden>Vyberte den a volný čas vyzvednutí. Všechny časy jsou v českém časovém pásmu.</p>
+      <p id="booking-app-only" hidden>Veřejné rezervace na později zatím nejsou dostupné.
+        Okamžitou jízdu si můžete objednat v <a href="https://app.taxikoblizek.cz/">aplikaci Taxi Koblížek</a>.
+      </p>
+      <form id="booking" hidden>
+        <label>Den vyzvednutí <input type="date" id="booking-day" required></label>
+        <label>Volný čas <select name="pickupAt" id="booking-slot" required disabled></select></label>
+        <p class="message actions" id="availability-status" role="status"></p>
         <label>Jméno <input name="customer" autocomplete="name" maxlength="100" required></label>
         <label>Telefon <input type="tel" name="phone" autocomplete="tel" maxlength="25" required></label>
         <label>Místo vyzvednutí <input name="pickup" maxlength="200" required></label>
         <label>Cíl jízdy <input name="destination" maxlength="200" required></label>
-        <label>Čas vyzvednutí <input type="datetime-local" name="pickupAt" required></label>
-        <div class="actions"><button type="submit">Odeslat objednávku</button></div>
+        <div class="actions"><button type="submit" disabled>Odeslat objednávku</button></div>
       </form>
       <p class="message" id="booking-status" role="status"></p>
     </section>
 
     <section id="dispecink" class="panel" hidden>
       <div id="signin" hidden>
-        <h2>Přihlášení do dispečinku</h2>
+        <h2 id="signin-title">Přihlášení do dispečinku</h2>
         <p>Při místním spuštění najdete přístupové údaje v terminálu. Pro online verzi vám je poskytne správce.</p>
         <form id="login">
           <label>Uživatelské jméno <input name="username" autocomplete="username" required></label>
@@ -51,32 +57,85 @@
       <p class="message" id="account-status" role="status"></p>
 
       <div id="driver" hidden>
-        <h2>Plánování směn</h2>
-        <p>Časy zadávejte v místním čase svého zařízení.</p>
+        <h2>Můj kalendář</h2>
+        <p>Vidíte své směny a přidělené jízdy. Přehled všech řidičů má jen majitel. Časy zadávejte v českém časovém pásmu.</p>
+        <div class="account">
+          <label>Den v kalendáři <input type="date" id="driver-day" required></label>
+          <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
+        </div>
+        <h3>Přidat směnu</h3>
+        <p>Směnu můžete naplánovat i rok dopředu.</p>
         <form id="shift">
           <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
           <label>Konec směny <input type="datetime-local" name="endAt" required></label>
           <div class="actions"><button type="submit">Přidat směnu</button></div>
         </form>
-        <h3>Moje směny</h3>
         <p class="message" id="shift-status" role="status"></p>
+        <h3>Směny ve vybraný den</h3>
         <ul id="shift-list" class="shift-list"></ul>
+        <h3>Přidělené jízdy ve vybraný den</h3>
+        <ul id="driver-jobs" class="shift-list"></ul>
+        <div id="driver-phone"></div>
       </div>
 
       <div id="owner" hidden>
+        <section aria-labelledby="owner-calendar-title">
+          <div class="account">
+            <h2 id="owner-calendar-title">Směny a rezervace řidičů</h2>
+            <button type="button" class="secondary" id="refresh-owner-calendar">Obnovit kalendář</button>
+          </div>
+          <p>Volné úseky ukazují čas ve směně bez rezervace v tomto dispečinku. Okamžité jízdy z hlavní aplikace se tu nezobrazují.</p>
+          <div class="account calendar-controls">
+            <label>Den přehledu <input type="date" id="owner-day"></label>
+            <label>Filtrovat podle řidiče <select id="owner-driver"><option value="">Všichni řidiči</option></select></label>
+          </div>
+          <p class="message" id="owner-calendar-status" role="status"></p>
+          <div id="owner-calendar"></div>
+        </section>
+        <div id="owner-phone"></div>
         <div class="account">
           <h2>Všechny rezervace</h2>
           <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
         </div>
+        <section id="phone-section" hidden>
+          <h3>Telefonická rezervace (taxametr)</h3>
+          <p>Zapíše se jen do kalendáře. Zadejte celý čas obsazení řidiče včetně přistavení a případného návratu.</p>
+          <form id="phone-booking">
+            <label id="phone-driver-label">Řidič <select name="driver" id="phone-driver" required></select></label>
+            <label>Jméno zákazníka <input name="customer" maxlength="100" required></label>
+            <label>Telefon <input type="tel" name="phone" maxlength="25" required></label>
+            <label>Odkud <input name="pickup" maxlength="200" required></label>
+            <label>Kam <input name="destination" maxlength="200" required></label>
+            <label>Začátek obsazení <input type="datetime-local" name="startAt" required></label>
+            <label>Vyzvednutí <input type="datetime-local" name="pickupAt" required></label>
+            <label>Konec obsazení <input type="datetime-local" name="endAt" required></label>
+            <label>Poznámka <input name="note" maxlength="400"></label>
+            <div class="actions"><button type="submit">Zapsat telefonickou rezervaci</button></div>
+          </form>
+          <p class="message" id="phone-status" role="status"></p>
+        </section>
         <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
         <p class="message" id="owner-status" role="status"></p>
         <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
           <table>
             <thead>
-              <tr><th scope="col">Č.</th><th scope="col">Vyzvednutí</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th></tr>
+              <tr><th scope="col">Č.</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Cena</th><th scope="col">Odhad návratu</th></tr>
             </thead>
             <tbody id="booking-list"></tbody>
           </table>
+        </div>
+        <p id="managed-staff" hidden><a href="/sprava-tymu">Spravovat zaměstnance a vozidla</a></p>
+        <div id="local-staff">
+        <h3>Účty řidičů</h3>
+        <form id="create-driver">
+          <label>Jméno řidiče <input name="name" maxlength="100" required></label>
+          <label>Uživatelské jméno (bez diakritiky)
+            <input name="username" minlength="3" maxlength="48" autocomplete="off" required>
+          </label>
+          <div class="actions"><button type="submit">Vytvořit účet</button></div>
+        </form>
+        <p class="message" id="drivers-status" role="status"></p>
+        <ul id="driver-list" class="shift-list"></ul>
         </div>
       </div>
     </section>

@@ -19,8 +19,8 @@ nav a[aria-current] { background: #ffd35a; color: #172333; font-weight: 700; }
 .panel { background: white; padding: clamp(1rem, 4vw, 2rem); border: 1px solid #d6e0e9; border-radius: 1rem; margin-block: 1.5rem; }
 form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: 1rem; }
 label { display: grid; gap: .3rem; font-weight: 650; }
-input { width: 100%; background: white; border: 1px solid #8294a7; border-radius: .45rem; padding: .65rem; }
-input, button { font: inherit; color: inherit; }
+input, select { width: 100%; background: white; border: 1px solid #8294a7; border-radius: .45rem; padding: .65rem; }
+input, select, button { font: inherit; color: inherit; }
 button { cursor: pointer; border: 1px solid transparent; border-radius: .45rem; background: #ffd35a; padding: .55rem .85rem; font-weight: 700; }
 button:disabled { opacity: .65; cursor: wait; }
 button.secondary { background: #edf3fa; border-color: #9badbf; }
@@ -31,10 +31,17 @@ button.secondary { background: #edf3fa; border-color: #9badbf; }
 .message.error { color: #a4262c; }
 .account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 #driver, #owner { margin-top: 1.25rem; }
-#driver h3 { margin-top: 1.5rem; }
+#driver h3, #owner h3 { margin-top: 1.5rem; }
+#drivers-status { overflow-wrap: anywhere; }
 .shift-list { list-style: none; padding: 0; }
 .shift-list li { border-top: 1px solid #d6e0e9; padding: .65rem 0; }
 .table-wrap { overflow-x: auto; }
+.calendar-controls { justify-content: flex-start; align-items: flex-end; gap: 1rem; }
+.calendar-driver { border: 1px solid #d6e0e9; border-radius: .65rem; padding: 1rem; margin-block: .75rem; overflow-wrap: anywhere; }
+#owner .calendar-driver h3 { margin-top: 0; }
+.calendar-driver h4 { margin: .85rem 0 .25rem; }
+.calendar-driver ul { margin-block: 0; padding-inline-start: 1.25rem; }
+#owner-calendar { margin-bottom: 1.5rem; }
 table { border-collapse: collapse; width: 100%; min-width: 39rem; }
 th, td { padding: .65rem; text-align: left; vertical-align: top; border-bottom: 1px solid #d6e0e9; overflow-wrap: anywhere; }
 th { background: #edf3fa; }

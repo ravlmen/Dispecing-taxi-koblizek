@@ -10,11 +10,36 @@ npm.cmd start
 
 Otevřete přesně adresu [http://127.0.0.1:3000](http://127.0.0.1:3000). Pokud je port obsazený, nastavte například `$env:PORT = '3001'` před spuštěním a použijte adresu vypsanou v terminálu.
 
-1. Na kartě **Objednat jízdu** odešlete zkušební rezervaci s budoucím časem vyzvednutí. Obdržíte číslo objednávky, nikoli potvrzení jízdy.
-2. Na kartě **Řidiči a majitel** se přihlaste jako `ridic1` nebo `ridic2` s kódem z terminálu. Řidič může přidat směnu a zrušit svou budoucí směnu. Směny jednoho řidiče se nesmějí překrývat.
-3. Odhlaste se a přihlaste jako `majitel`. Uvidíte všechny rezervace seřazené podle času vyzvednutí. Nové objednávky načtete tlačítkem **Obnovit přehled**.
+1. Na kartě **Majitel** se přihlaste jako `majitel` a založte účet řidiči. Vygenerovaný kód se zobrazí jen po založení; předejte ho řidiči soukromě.
+2. Na kartě **Řidiči** se přihlaste novým účtem nebo použijte `ridic1` či `ridic2`. Přidejte směnu v budoucnosti. V osobním kalendáři řidič vidí jen vlastní směny a přidělené jízdy. Směnu s přidělenou jízdou nelze smazat.
+3. Na kartě **Objednat jízdu** vyberte den směny a jeden z volných časů. Po odeslání dostanete číslo rezervace. Majitel vidí všechny rezervace s přiřazenými řidiči a údaji o cestě; řidič vidí svoji jízdu po obnovení kalendáře.
 
-Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start vytvoří nové přístupové kódy a zneplatní staré relace. Směny a rezervace zůstávají v `data\taxi.sqlite`. Časy se zadávají a zobrazují v místním čase prohlížeče, v databázi jsou v UTC.
+Na kartě **Majitel → Směny a rezervace řidičů** vyberte den a případně konkrétního řidiče. Přehled ukazuje zadané směny, volné úseky ve směně a přiřazené rezervace včetně přistavení a návratu, pokud je rezervace obsahuje. Směna přes půlnoc je vidět v obou dnech. Volné úseky nezohledňují okamžité jízdy z druhé aplikace. Řidiči mohou zapisovat směny i rok dopředu; limit 90 dní platí pouze pro zákaznické rezervace.
+
+Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start vytvoří nové kódy pro vestavěné účty a zneplatní staré relace. Založené účty, směny a rezervace zůstávají v `data\taxi.sqlite`. Časy jsou v pásmu `Europe/Prague`, v databázi jsou v UTC.
+
+Rezervační kalendář nabízí začátky po 30 minutách nejvýše 90 dní dopředu. Řidič musí mít směnu na celou dobu jízdy a nesmí mít rezervaci, která se překrývá. Výchozí testovací délka jízdy je 60 minut; lze ji změnit přes `TAXI_RIDE_MINUTES` (15–720 minut). Změna nemění trvání již uložených rezervací. Staré rezervace z doby před zavedením přidělování se zobrazují jako nepřidělené a neblokují směny.
+
+## Propojení s webem a aplikací
+
+Web Taxi Koblížek už odkazuje na `app.taxikoblizek.cz`. Tlačítko **Objednat na později** zatím uvidí jen přihlášený zákazník v majitelem povoleném režimu DEMO. Server aplikace spočítá cenu a časy přes Mapy.com a požádá dispečink o dostupné termíny a přidělení řidiče. Rezervace je označena **DEMO** a skutečně blokuje směnu od odjezdu na přistavení až po návrat z místa vysazení na stejnou základnu. Návrat se do testovací ceny nezapočítává. Po vypnutí režimu DEMO testovací zápis v kalendáři zůstává, ale aplikace jej řidiči v době vypnutí nenabídne.
+
+1. Nasaďte nejdřív dispečink. Na jeho službě i na službě `taxi-app` nastavte totožný tajný `TAXI_BOOKING_KEY`, vygenerovaný příkazem `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
+2. Na službě `taxi-app` nastavte `TAXI_BOOKING_URL=https://dispecing-taxi-koblizek.onrender.com` a nasaďte aplikaci. Klíč nepatří do adresy URL, do klientského kódu ani do Gitu.
+3. Na Renderu je přímá veřejná rezervace zakázaná i bez integračního klíče. Přímý testovací formulář s pevnou délkou jízdy je dostupný jen při místním spuštění bez integračního klíče.
+
+Od času odjezdu na přistavení uvidí přidělený řidič rezervaci v otevřené hlavní aplikaci. Po přijetí přejde mezi jeho přijaté jízdy. Nepřijaté rezervace zůstávají v kalendáři a jinému řidiči se automaticky nenabídnou. Starší rezervace bez údajů pro převod se nepřenášejí.
+
+Telefonickou rezervaci může v dispečinku přidat majitel pro libovolného řidiče nebo řidič sám sobě. Zadejte trasu, vyzvednutí a celý čas obsazení. Rezervace blokuje termín ve směně, ale nikdy se nepřenese do hlavní aplikace a jede se na taxametr.
+
+### Společná správa zaměstnanců a vozidel
+
+1. Nasaďte nové verze obou aplikací a zazálohujte jejich databáze. Pokud už máte směny nebo rezervace vedené pod samostatnými účty dispečinku, před přepnutím ověřte, že existující `TAXI_BOOKING_DRIVERS` na službě `taxi-app` páruje každého takového řidiče se správným účtem. Ponechte tuto mapu, aby historické položky zůstaly pod stejnou identitou. Samostatné účty bez párování se automaticky nepřevádějí.
+2. Na obou službách nastavte stejný nový tajný `TAXI_STAFF_KEY`, odlišný od `TAXI_BOOKING_KEY`. Vygenerujte jej například příkazem `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`. Klíč nepatří do repozitáře ani do prohlížeče.
+3. Pouze na dispečinku nastavte `TAXI_STAFF_URL=https://app.taxikoblizek.cz`. Restartujte obě služby s novým nastavením. Do konfigurace stávající databáze hlavní aplikace nezasahujte.
+4. V dispečinku otevřete **Majitel → Spravovat zaměstnance a vozidla**. Úpravy, archiv, nastavení SMS a vzdálené odhlášení pracují nad stávající databází hlavní aplikace. Na `app.taxikoblizek.cz` jsou sekce **Zaměstnanci** a **Vozidla** jen pro čtení. Řidiči používají pro dispečink stejné jméno a heslo jako v aplikaci. Pro nové účty už se `TAXI_BOOKING_DRIVERS` nevyplňuje.
+
+Okamžité jízdy nejsou součástí tohoto kalendáře. Pokud stejný řidič vyřizuje i okamžité jízdy, musí při jejich přijímání ručně respektovat plánované rezervace. Neměňte nastavení stávající domény `app.taxikoblizek.cz`.
 
 ## Nasazení na Render
 
@@ -24,7 +49,7 @@ Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start v
 4. V **Environment** přidejte `TAXI_DRIVER1_CODE` pro `ridic1`, `TAXI_DRIVER2_CODE` pro `ridic2` a `TAXI_OWNER_CODE` pro `majitel`. Každý kód vygenerujte samostatně příkazem `node -p "require('node:crypto').randomBytes(24).toString('base64url')"`. Kódy patří pouze do proměnných prostředí na Renderu, ne do repozitáře. Server je nevypisuje do logů. `PORT` a `RENDER_EXTERNAL_URL` dodává Render automaticky.
 5. Nasaďte službu a otevřete její HTTPS adresu `*.onrender.com`. Pro tento postup použijte výchozí adresu Renderu, nikoli vlastní doménu. Po restartu se uživatelé přihlásí znovu stejnými kódy.
 
-**SQLite na Renderu:** Bez trvalého disku jsou rezervace a směny po restartu nebo novém nasazení ztraceny. To je vhodné jen pro demo. Pro uchování testovacích dat připojte [trvalý disk](https://render.com/docs/disks) k placené službě, např. s cestou `/var/data`, a nastavte `TAXI_DATA_DIR` přesně na tutéž cestu.
+**SQLite na Renderu:** Bez trvalého disku jsou účty řidičů, rezervace a směny po restartu nebo novém nasazení ztraceny. To je vhodné jen pro demo. Pro uchování testovacích dat připojte [trvalý disk](https://render.com/docs/disks) k placené službě, např. s cestou `/var/data`, a nastavte `TAXI_DATA_DIR` přesně na tutéž cestu. Volitelné `TAXI_PUBLIC_URL` povolí další HTTPS adresu až po jejím připojení k této službě.
 
 ## Struktura
 
@@ -38,4 +63,4 @@ Při místním spuštění server naslouchá jen na `127.0.0.1`. Každý start v
 
 Testy spustíte příkazem `npm.cmd test`.
 
-Používejte pouze testovací údaje. Projekt zatím neřeší přidělování jízd, potvrzení zákazníkovi ani produkční správu účtů a osobních údajů.
+Plánované rezervace podporují platbu ve vozidle; online platby, automatické notifikace, historie rezervací v zákaznickém účtu a samoobslužné storno zatím nejsou propojené. Před ostrým provozem ověřte trvalé úložiště, provozní proces a práci s osobními údaji.

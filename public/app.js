@@ -1,13 +1,101 @@
+import { bookingDays, dateFormat, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+
 const byId = (id) => document.getElementById(id);
 let user = null;
 let sessionReady = false;
 let accountVersion = 0;
-const dateFormat = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'medium', timeStyle: 'short' });
+let availabilityVersion = 0;
+let calendarVersion = 0;
+let ownerCalendarVersion = 0;
+let ownerCalendar = null;
+const bookingDay = byId('booking-day');
+const bookingSlot = byId('booking-slot');
+const bookingButton = byId('booking').querySelector('button[type="submit"]');
+const driverDay = byId('driver-day');
+const ownerDay = byId('owner-day');
+const ownerDriver = byId('owner-driver');
+const today = localDay(Date.now());
+bookingDay.min = today;
+bookingDay.max = shiftDay(today, bookingDays);
+bookingDay.value = today;
+driverDay.value = today;
+ownerDay.value = today;
 
 class ApiError extends Error {
   constructor(status, message) {
     super(message);
     this.status = status;
+  }
+}
+
+const formatAt = (at) => dateFormat.format(new Date(at));
+const formatRange = ({ startAt, endAt }) => `${formatAt(startAt)} – ${formatAt(endAt)}`;
+
+function bookingDescription(booking) {
+  return `#${booking.id} · Vyzvednutí ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination} · ${booking.customer}, ${booking.phone}`
+    + (booking.source === 'phone' ? ` · Telefon / taxametr · Obsazení ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${booking.note ? ` · ${booking.note}` : ''}` : '')
+    + (booking.source === 'app' ? ' · Online z aplikace' : '')
+    + (booking.source === 'app-demo' ? ' · DEMO z aplikace · Nevyjíždět' : '')
+    + (booking.priceCzk === null ? '' : ` · Odjezd na přistavení ${formatAt(booking.busyFrom)} · ${booking.priceCzk} Kč`)
+    + (booking.dropoffAt ? ` · Odhad vysazení ${formatAt(booking.dropoffAt)} · Odhad návratu na základnu ${formatAt(booking.endAt)}` : '');
+}
+
+function calendarList(section, title, items, empty) {
+  const heading = document.createElement('h4');
+  heading.textContent = title;
+  const list = document.createElement('ul');
+  list.append(...(items.length ? items : [empty]).map(listItem));
+  section.append(heading, list);
+}
+
+function renderOwnerCalendar() {
+  if (!ownerCalendar) return;
+  const root = byId('owner-calendar');
+  root.replaceChildren();
+  const selected = ownerDriver.value;
+  const drivers = ownerCalendar.drivers.filter(({ username }) => !selected || username === selected);
+  for (const driver of drivers) {
+    const section = document.createElement('section');
+    section.className = 'calendar-driver';
+    const heading = document.createElement('h3');
+    heading.textContent = `${driver.name} (${driver.username})`;
+    section.append(heading);
+    calendarList(section, 'Směny', driver.shifts.map(formatRange), 'Na tento den nemá zadanou směnu.');
+    calendarList(section, 'Volno ve směně', driver.free.map(formatRange), 'Žádný volný úsek ve směně.');
+    calendarList(section, 'Přidělené rezervace', driver.bookings.map(bookingDescription), 'Žádné přidělené rezervace.');
+    root.append(section);
+  }
+  if (!selected && ownerCalendar.unassigned.length) {
+    calendarList(root, 'Nepřidělené rezervace', ownerCalendar.unassigned.map(bookingDescription), '');
+  }
+  const onShift = drivers.filter(({ shifts }) => shifts.length).length;
+  const total = drivers.reduce((count, { bookings }) => count + bookings.length, 0);
+  message('owner-calendar-status', `Řidiči se směnou: ${onShift} · Přidělené rezervace: ${total}`
+    + (selected ? '' : ` · Nepřidělené rezervace: ${ownerCalendar.unassigned.length}`));
+}
+
+async function loadOwnerCalendar() {
+  const version = accountVersion;
+  const request = ++ownerCalendarVersion;
+  ownerCalendar = null;
+  byId('owner-calendar').replaceChildren();
+  if (!ownerDay.value) {
+    message('owner-calendar-status', 'Vyberte den přehledu.');
+    return;
+  }
+  message('owner-calendar-status', 'Načítám přehled směn a rezervací…');
+  try {
+    const calendar = await api(`owner-calendar?date=${encodeURIComponent(ownerDay.value)}`);
+    if (version !== accountVersion || request !== ownerCalendarVersion) return;
+    ownerCalendar = calendar;
+    const selected = ownerDriver.value;
+    ownerDriver.replaceChildren(new Option('Všichni řidiči', ''), ...calendar.drivers.map(
+      ({ name, username }) => new Option(`${name} (${username})`, username)
+    ));
+    if (calendar.drivers.some(({ username }) => username === selected)) ownerDriver.value = selected;
+    renderOwnerCalendar();
+  } catch (error) {
+    if (request === ownerCalendarVersion) accountError('owner-calendar-status', error, version);
   }
 }
 
@@ -40,7 +128,7 @@ function showError(id, error) {
   message(id, error.message, true);
 }
 
-function setUser(nextUser) {
+function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   accountVersion += 1;
   user = nextUser;
   sessionReady = true;
@@ -49,11 +137,29 @@ function setUser(nextUser) {
   byId('account-name').textContent = user ? user.name : '';
   byId('driver').hidden = user?.role !== 'driver';
   byId('owner').hidden = user?.role !== 'owner';
+  byId('managed-staff').hidden = !managedStaff;
+  byId('local-staff').hidden = managedStaff;
   byId('shift-list').replaceChildren();
+  byId('driver-jobs').replaceChildren();
   byId('booking-list').replaceChildren();
+  byId('driver-list').replaceChildren();
+  ownerCalendar = null;
+  byId('owner-calendar').replaceChildren();
+  ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
   byId('shift').reset();
+  byId('create-driver').reset();
+  byId('phone-booking').reset();
+  const phoneSection = byId('phone-section');
+  phoneSection.hidden = !user;
+  if (user) byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').append(phoneSection);
+  byId('phone-driver-label').hidden = user?.role !== 'owner';
+  byId('phone-driver').disabled = user?.role !== 'owner';
+  byId('phone-driver').replaceChildren(new Option('Vyberte řidiče', ''));
   message('shift-status');
   message('owner-status');
+  message('drivers-status');
+  message('owner-calendar-status');
+  message('phone-status');
 }
 
 function accountError(id, error, version) {
@@ -68,13 +174,21 @@ function accountError(id, error, version) {
 
 async function loadShifts() {
   const version = accountVersion;
-  const shifts = await api('shifts');
-  if (version !== accountVersion) return;
+  const request = ++calendarVersion;
+  const day = driverDay.value;
+  byId('shift-list').replaceChildren();
+  byId('driver-jobs').replaceChildren();
+  if (!day) {
+    message('shift-status', 'Vyberte den v kalendáři.');
+    return;
+  }
+  const { shifts, bookings } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+  if (version !== accountVersion || request !== calendarVersion) return;
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
     item.className = 'account';
     const range = document.createElement('span');
-    range.textContent = `${dateFormat.format(new Date(shift.startAt))} – ${dateFormat.format(new Date(shift.endAt))}`;
+    range.textContent = formatRange(shift);
     item.append(range);
     if (new Date(shift.startAt) > new Date()) {
       const button = document.createElement('button');
@@ -98,8 +212,31 @@ async function loadShifts() {
   }));
   if (!shifts.length) {
     const item = document.createElement('li');
-    item.textContent = 'Zatím nemáte žádné směny.';
+    item.textContent = 'V tento den nemáte žádnou směnu.';
     byId('shift-list').append(item);
+  }
+  byId('driver-jobs').replaceChildren(...bookings.map((booking) => listItem(bookingDescription(booking))));
+  if (!bookings.length) byId('driver-jobs').append(listItem('V tento den nemáte žádnou přidělenou jízdu.'));
+}
+
+function listItem(text) {
+  const item = document.createElement('li');
+  item.textContent = text;
+  return item;
+}
+
+async function loadDrivers() {
+  const version = accountVersion;
+  try {
+    const drivers = await api('drivers');
+    if (version !== accountVersion) return;
+    byId('driver-list').replaceChildren(...drivers.map(({ name, username }) => listItem(`${name} (${username})`)));
+    const select = byId('phone-driver');
+    const selected = select.value;
+    select.replaceChildren(new Option('Vyberte řidiče', ''), ...drivers.map(({ name, username }) => new Option(`${name} (${username})`, username)));
+    if (drivers.some(({ username }) => username === selected)) select.value = selected;
+  } catch (error) {
+    accountError('drivers-status', error, version);
   }
 }
 
@@ -111,8 +248,10 @@ async function loadBookings() {
     byId('booking-list').replaceChildren(...bookings.map((booking) => {
       const row = document.createElement('tr');
       for (const value of [
-        booking.id, dateFormat.format(new Date(booking.pickupAt)), booking.customer,
-        booking.phone, booking.pickup, booking.destination,
+        booking.id, dateFormat.format(new Date(booking.pickupAt)), booking.driverName ?? 'Nepřiděleno',
+        booking.source === 'app-demo' ? `DEMO · ${booking.customer}` : booking.customer,
+        booking.phone, booking.pickup, booking.destination, booking.priceCzk === null ? '—' : `${booking.priceCzk} Kč`,
+        booking.dropoffAt ? dateFormat.format(new Date(booking.endAt)) : '—',
       ]) {
         const cell = row.insertCell();
         cell.textContent = value;
@@ -128,9 +267,13 @@ async function loadBookings() {
 function formValues(form, dates = []) {
   const data = Object.fromEntries(new FormData(form));
   for (const field of dates) {
-    const date = new Date(data[field]);
-    if (!Number.isFinite(date.getTime())) throw new Error('Zadejte platné datum a čas.');
-    data[field] = date.toISOString();
+    const value = data[field];
+    if (!/^[1-9]\d{3}-\d\d-\d\dT\d\d:\d\d$/.test(value) || !Number.isFinite(Date.parse(`${value}Z`))) {
+      throw new Error('Zadejte platné datum a čas.');
+    }
+    const instants = pragueInstants(value);
+    if (instants.length !== 1) throw new Error('Tento čas není při změně času jednoznačný nebo neexistuje. Zvolte jiný.');
+    data[field] = instants[0];
   }
   return data;
 }
@@ -153,24 +296,70 @@ function bindForm(id, action) {
   });
 }
 
-bindForm('booking', async (form) => {
+async function loadAvailability() {
+  const version = ++availabilityVersion;
+  const day = bookingDay.value;
+  bookingSlot.replaceChildren(new Option('Vyberte čas', ''));
+  bookingSlot.disabled = true;
+  bookingButton.disabled = true;
+  if (!day) {
+    message('availability-status', 'Vyberte den vyzvednutí.');
+    return;
+  }
+  message('availability-status', 'Načítám volné časy…');
+  try {
+    const { slots, appOnly } = await api(`availability?date=${encodeURIComponent(day)}`);
+    if (version !== availabilityVersion) return;
+    byId('booking-app-only').hidden = !appOnly;
+    byId('booking-instructions').hidden = Boolean(appOnly);
+    byId('booking').hidden = Boolean(appOnly);
+    if (appOnly) return;
+    const times = slots.map((at) => localMinute(at).slice(-5));
+    const repeated = new Set(times.filter((time, index) => times.indexOf(time) !== index));
+    for (const [index, at] of slots.entries()) {
+      const time = times[index];
+      const offset = (Date.parse(`${localMinute(at)}:00.000Z`) - Date.parse(at)) / 3600000;
+      bookingSlot.add(new Option(repeated.has(time) ? `${time} (UTC+${offset})` : time, at));
+    }
+    bookingSlot.disabled = !slots.length;
+    bookingButton.disabled = !slots.length;
+    message('availability-status', slots.length ? '' : 'V tento den není žádný volný čas. Zkuste jiný den.');
+  } catch (error) {
+    if (version === availabilityVersion) showError('availability-status', error);
+  }
+}
+
+bookingDay.addEventListener('change', loadAvailability);
+byId('booking').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (bookingButton.disabled || !bookingSlot.value) return;
+  const form = event.currentTarget;
+  const day = bookingDay.value;
+  bookingButton.disabled = true;
+  bookingDay.disabled = true;
   message('booking-status');
   try {
-    const { id } = await api('bookings', 'POST', formValues(form, ['pickupAt']));
+    const { id } = await api('bookings', 'POST', formValues(form));
     form.reset();
-    message('booking-status', `Objednávka č. ${id} byla přijata. Jízda zatím není potvrzena.`);
+    bookingDay.value = day;
+    message('booking-status', `Rezervace č. ${id} byla vytvořena a přidělena řidiči.`);
   } catch (error) {
     showError('booking-status', error);
+  } finally {
+    bookingDay.disabled = false;
+    await loadAvailability();
   }
 });
 
 bindForm('login', async (form) => {
   message('account-status');
   try {
-    const { user } = await api('login', 'POST', formValues(form));
+    const { user, managedStaff } = await api('login', 'POST', formValues(form));
     form.reset();
-    setUser(user);
-    await loadAccount();
+    setUser(user, managedStaff);
+    const target = user.role === 'owner' ? '#majitel' : '#ridici';
+    if (location.hash === target) await loadAccount();
+    else location.hash = target;
   } catch (error) {
     showError('account-status', error);
   }
@@ -179,18 +368,56 @@ bindForm('login', async (form) => {
 bindForm('shift', async (form) => {
   const version = accountVersion;
   message('shift-status');
+  let shift;
   try {
-    await api('shifts', 'POST', formValues(form, ['startAt', 'endAt']));
+    shift = await api('shifts', 'POST', formValues(form, ['startAt', 'endAt']));
   } catch (error) {
     return accountError('shift-status', error, version);
   }
   if (version !== accountVersion) return;
   form.reset();
+  driverDay.value = localDay(shift.startAt);
   try {
     await loadShifts();
     if (version === accountVersion) message('shift-status', 'Směna byla přidána.');
   } catch (error) {
     accountError('shift-status', error, version);
+  }
+});
+
+bindForm('create-driver', async (form) => {
+  const version = accountVersion;
+  message('drivers-status');
+  try {
+    const { username, code } = await api('drivers', 'POST', formValues(form));
+    if (version !== accountVersion) return;
+    form.reset();
+    message('drivers-status', `Účet ${username} byl vytvořen. Uložte kód a předejte ho řidiči soukromě: ${code}. Kód se zobrazí jen teď.`);
+    await Promise.all([loadDrivers(), loadOwnerCalendar()]);
+  } catch (error) {
+    accountError('drivers-status', error, version);
+  }
+});
+
+bindForm('phone-booking', async (form) => {
+  const version = accountVersion;
+  message('phone-status');
+  try {
+    const data = formValues(form, ['startAt', 'pickupAt', 'endAt']);
+    const { id } = await api('phone-bookings', 'POST', data);
+    if (version !== accountVersion) return;
+    form.reset();
+    message('phone-status', `Telefonická rezervace č. ${id} byla zapsána do kalendáře.`);
+    if (user.role === 'owner') {
+      ownerDay.value = localDay(data.pickupAt);
+      ownerDriver.value = data.driver;
+      await Promise.all([loadOwnerCalendar(), loadBookings()]);
+    } else {
+      driverDay.value = localDay(data.pickupAt);
+      await refreshCalendar();
+    }
+  } catch (error) {
+    accountError('phone-status', error, version);
   }
 });
 
@@ -205,34 +432,49 @@ byId('logout').addEventListener('click', () => withButton(byId('logout'), async 
 }));
 
 byId('refresh').addEventListener('click', () => withButton(byId('refresh'), loadBookings));
+ownerDay.addEventListener('change', loadOwnerCalendar);
+ownerDriver.addEventListener('change', renderOwnerCalendar);
+byId('refresh-owner-calendar').addEventListener('click', () => withButton(byId('refresh-owner-calendar'), loadOwnerCalendar));
+const refreshCalendar = async () => {
+  const version = accountVersion;
+  message('shift-status');
+  try {
+    await loadShifts();
+  } catch (error) {
+    accountError('shift-status', error, version);
+  }
+};
+driverDay.addEventListener('change', refreshCalendar);
+byId('refresh-calendar').addEventListener('click', () => withButton(byId('refresh-calendar'), refreshCalendar));
 
 async function loadAccount() {
-  const version = accountVersion;
   if (user?.role === 'driver') {
-    try {
-      await loadShifts();
-    } catch (error) {
-      accountError('shift-status', error, version);
-    }
+    await refreshCalendar();
   } else if (user?.role === 'owner') {
-    await loadBookings();
+    await Promise.all([loadBookings(), loadDrivers(), loadOwnerCalendar()]);
   }
 }
 
 async function navigate() {
-  const staff = location.hash === '#dispecink';
+  const hash = location.hash;
+  const staff = ['#ridici', '#majitel', '#dispecink'].includes(hash);
   byId('objednavka').hidden = staff;
   byId('dispecink').hidden = !staff;
   for (const link of document.querySelectorAll('nav a')) {
-    if (link.hash === (staff ? '#dispecink' : '#objednavka')) link.setAttribute('aria-current', 'page');
+    if (link.hash === (staff ? hash : '#objednavka')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }
-  if (!staff) return;
+  if (!staff) {
+    if (!bookingDay.disabled) await loadAvailability();
+    return;
+  }
+  byId('signin-title').textContent = hash === '#majitel' ? 'Přihlášení majitele'
+    : hash === '#ridici' ? 'Přihlášení řidiče' : 'Přihlášení do dispečinku';
   if (!sessionReady) {
     try {
-      const { user } = await api('session');
+      const { user, managedStaff } = await api('session');
       if (!sessionReady) {
-        setUser(user);
+        setUser(user, managedStaff);
         message('account-status');
       }
     } catch (error) {
@@ -240,6 +482,14 @@ async function navigate() {
         showError('account-status', error);
         return;
       }
+    }
+  }
+  if (location.hash !== hash) return;
+  if (user) {
+    const target = user.role === 'owner' ? '#majitel' : '#ridici';
+    if (hash !== target) {
+      location.replace(target);
+      return;
     }
   }
   await loadAccount();
