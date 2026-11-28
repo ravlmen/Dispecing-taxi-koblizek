@@ -64,9 +64,15 @@
           <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
         </div>
         <section id="driver-shift-overview" aria-label="Vizuální přehled směn"></section>
+        <p>Klepnutím na dnešní nebo budoucí den v kalendáři upravíte jeho dostupnost.</p>
         <p id="saved-day-availability" role="status"></p>
+        <dialog id="day-availability-dialog" aria-labelledby="day-availability-title">
+          <div class="account">
+            <h3 id="day-availability-title"></h3>
+            <button type="button" class="secondary" id="close-day-availability" autofocus>Zavřít</button>
+          </div>
+          <p class="message" id="day-availability-status" role="status"></p>
         <form id="day-availability" class="day-availability" hidden>
-          <h3>Dostupnost ve vybraný den</h3>
           <label>Režim dostupnosti
             <select id="day-availability-mode">
               <option value="available">Můžu jen v zadaných časech</option>
@@ -85,6 +91,7 @@
           <p>Uložením nahradíte dostupnost vybraného dne. U dnešního dne se mění jen zbývající čas.</p>
           <div class="actions"><button type="submit">Uložit dostupnost dne</button></div>
         </form>
+        </dialog>
         <details>
           <summary>Přidat samostatnou směnu (i přes půlnoc)</summary>
           <form id="shift">

@@ -21,7 +21,7 @@ function button(text, label = text) {
   return node;
 }
 
-export function createShiftCalendar(root, { input, load, selectedDriver = () => '', onDrivers, onError }) {
+export function createShiftCalendar(root, { input, load, selectedDriver = () => '', onDrivers, onError, onDayClick }) {
   let view = 'month';
   let version = 0;
   let result;
@@ -96,7 +96,12 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
       dayButton.classList.add('shift-calendar-date');
       dayButton.setAttribute('aria-pressed', String(selected));
       if (day === today) dayButton.setAttribute('aria-current', 'date');
-      dayButton.addEventListener('click', () => choose(day));
+      const editable = onDayClick && day >= today;
+      if (editable) dayButton.setAttribute('aria-haspopup', 'dialog');
+      dayButton.addEventListener('click', () => {
+        choose(day);
+        if (editable) onDayClick(day);
+      });
       if (selected) {
         activeButton = dayButton;
         cell.classList.add('shift-calendar-selected');
@@ -121,6 +126,8 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
       if (entries.length > limit) {
         list.append(element('li', `+ další ${entries.length - limit}`, 'shift-calendar-more'));
       }
+      list.id = `${root.id}-entries-${day}`;
+      dayButton.setAttribute('aria-describedby', list.id);
       cell.append(dayButton, list);
       grid.append(cell);
     }

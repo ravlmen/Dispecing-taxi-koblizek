@@ -14,6 +14,9 @@ const bookingSlot = byId('booking-slot');
 const bookingButton = byId('booking').querySelector('button[type="submit"]');
 const driverDay = byId('driver-day');
 const dayAvailabilityForm = byId('day-availability');
+const dayAvailabilityDialog = byId('day-availability-dialog');
+const closeDayAvailability = byId('close-day-availability');
+let availabilityEditorVersion = 0;
 const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
 const ownerDay = byId('owner-day');
@@ -28,6 +31,7 @@ let overviewDrivers = [];
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay, load: (from, to) => overview('driver', from, to),
+  onDayClick: openDayAvailability,
   onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
 });
 const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
@@ -190,6 +194,8 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('owner-calendar').replaceChildren();
   ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
   byId('shift').reset();
+  availabilityEditorVersion++;
+  if (dayAvailabilityDialog.open) dayAvailabilityDialog.close();
   dayAvailabilityForm.hidden = true;
   dayAvailabilityRows.replaceChildren();
   message('saved-day-availability');
@@ -223,7 +229,6 @@ async function loadShifts() {
   const request = ++calendarVersion;
   const day = driverDay.value;
   void driverShiftOverview.refresh();
-  dayAvailabilityForm.hidden = true;
   message('saved-day-availability');
   byId('shift-list').replaceChildren();
   byId('driver-jobs').replaceChildren();
@@ -234,7 +239,6 @@ async function loadShifts() {
   const { shifts, bookings, availability } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
   if (version !== accountVersion || request !== calendarVersion) return;
   message('saved-day-availability', `Zadaná dostupnost: ${availabilityDescription(availability, shifts)}`);
-  if (day >= localDay(Date.now())) loadDayAvailability(day, shifts, availability);
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
     item.className = 'account';
@@ -327,6 +331,31 @@ function loadDayAvailability(day, shifts, availability) {
   updateDayAvailability();
   dayAvailabilityForm.hidden = false;
 }
+
+async function openDayAvailability(day) {
+  const request = ++availabilityEditorVersion;
+  const version = accountVersion;
+  dayAvailabilityDialog.dataset.day = day;
+  byId('day-availability-title').textContent = `Směny · ${day.split('-').reverse().join('. ')}`;
+  dayAvailabilityForm.hidden = true;
+  message('day-availability-status', 'Načítám dostupnost…');
+  if (!dayAvailabilityDialog.open) dayAvailabilityDialog.showModal();
+  try {
+    const { shifts, availability } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+    if (request !== availabilityEditorVersion || !dayAvailabilityDialog.open) return;
+    loadDayAvailability(day, shifts, availability);
+    message('day-availability-status');
+  } catch (error) {
+    if (request === availabilityEditorVersion && dayAvailabilityDialog.open) {
+      accountError('day-availability-status', error, version);
+    }
+  }
+}
+
+closeDayAvailability.addEventListener('click', () => dayAvailabilityDialog.close());
+dayAvailabilityDialog.addEventListener('cancel', (event) => {
+  if (closeDayAvailability.disabled) event.preventDefault();
+});
 
 function listItem(text) {
   const item = document.createElement('li');
@@ -504,7 +533,7 @@ byId('add-availability-range').addEventListener('click', () => {
   updateDayAvailability();
 });
 bindForm('day-availability', async () => {
-  const date = driverDay.value;
+  const date = dayAvailabilityDialog.dataset.day;
   const mode = dayAvailabilityMode.value;
   const ranges = !hasTimeRanges(mode) ? [] : [...dayAvailabilityRows.children].map((row) => ({
     from: row.querySelector('[name="from"]').value,
@@ -512,10 +541,19 @@ bindForm('day-availability', async () => {
   }));
   if (!window.confirm(`Nahradit dostupnost pro ${date.split('-').reverse().join('. ')}?`)) return;
   const version = accountVersion;
-  message('shift-status');
+  closeDayAvailability.disabled = true;
+  message('day-availability-status', 'Ukládám dostupnost…');
   try {
     await api('driver-calendar', 'PUT', { date, mode, ranges });
-    if (version !== accountVersion || driverDay.value !== date) return;
+  } catch (error) {
+    accountError('day-availability-status', error, version);
+    return;
+  } finally {
+    closeDayAvailability.disabled = false;
+  }
+  if (version !== accountVersion) return;
+  dayAvailabilityDialog.close();
+  try {
     await loadShifts();
     if (version === accountVersion && driverDay.value === date) message('shift-status', 'Dostupnost dne byla uložena.');
   } catch (error) {
