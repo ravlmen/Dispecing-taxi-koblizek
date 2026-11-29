@@ -346,7 +346,7 @@ function renderOwnerCalendar() {
     const section = document.createElement('section');
     section.className = 'calendar-driver';
     const heading = document.createElement('h3');
-    heading.textContent = `${driver.name} (${driver.username})`;
+    heading.textContent = driver.name;
     const availability = document.createElement('p');
     availability.textContent = `Zadaná dostupnost: ${availabilityDescription(driver.availability, driver.shifts)}`;
     section.append(heading, availability);
@@ -369,7 +369,7 @@ function syncOwnerDriverOptions() {
   const drivers = new Map([...overviewDrivers, ...(ownerCalendar?.drivers ?? [])]
     .map(({ username, name }) => [username, name]));
   ownerDriver.replaceChildren(new Option('Všichni řidiči', ''), ...[...drivers].map(
-    ([username, name]) => new Option(`${name} (${username})`, username)
+    ([username, name]) => new Option(name, username)
   ));
   if (drivers.has(selected)) ownerDriver.value = selected;
 }
@@ -440,7 +440,7 @@ const prioritySaveButton = byId('save-driver-priority');
 
 function renderPriority(focus) {
   const nodes = priorityDrivers.map(({ username, name }, index) => {
-    const item = listItem(`${name} (${username}) `);
+    const item = listItem(`${name} `);
     const controls = document.createElement('span');
     controls.className = 'priority-controls';
     for (const [direction, label] of [[-1, 'Nahoru'], [1, 'Dolů']]) {
@@ -774,10 +774,10 @@ async function loadDrivers() {
       message('driver-priority-status');
     }
     const { drivers } = priority;
-    byId('driver-list').replaceChildren(...drivers.map(({ name, username }) => listItem(`${name} (${username})`)));
+    byId('driver-list').replaceChildren(...drivers.map(({ name }) => listItem(name)));
     const select = byId('phone-driver');
     const selected = select.value;
-    select.replaceChildren(new Option('Vyberte řidiče', ''), ...drivers.map(({ name, username }) => new Option(`${name} (${username})`, username)));
+    select.replaceChildren(new Option('Vyberte řidiče', ''), ...drivers.map(({ name, username }) => new Option(name, username)));
     if (drivers.some(({ username }) => username === selected)) select.value = selected;
   } catch (error) {
     accountError('drivers-status', error, version);
@@ -941,7 +941,7 @@ async function openMoveBooking(booking) {
     const drivers = await api('drivers');
     if (version !== accountVersion || !moveBookingDialog.open || moveTarget !== booking) return;
     const alternatives = drivers.filter(({ username }) => username !== booking.driver);
-    moveDriverSelect.append(...alternatives.map(({ username, name }) => new Option(`${name} (${username})`, username)));
+    moveDriverSelect.append(...alternatives.map(({ username, name }) => new Option(name, username)));
     moveDriverSelect.disabled = !alternatives.length;
     message('move-booking-status', alternatives.length ? '' : 'Není k dispozici žádný jiný řidič.');
   } catch (error) {
