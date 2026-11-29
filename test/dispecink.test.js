@@ -291,7 +291,7 @@ test('day availability replaces multiple shifts, a full day, or the complement o
   assert.deepEqual(await calendar(), []);
 });
 
-test('copying shift days preserves local times, skips configured days and is driver scoped', async (t) => {
+test('copying shift days preserves local times, replaces configured days and is driver scoped', async (t) => {
   const { request, login } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
   const cookie = await login('driver1');
   const other = await login('driver2');
@@ -317,9 +317,9 @@ test('copying shift days preserves local times, skips configured days and is dri
   const response = await copy(['2027-03-29', '2027-03-30', '2027-03-28', '2027-03-27', '2027-03-29', '2027-03-31']);
   assert.equal(response.status, 200);
   const { copied, skipped } = await response.json();
-  assert.deepEqual(copied, ['2027-03-29', '2027-03-31']);
-  assert.deepEqual(skipped.map(({ date }) => date), ['2027-03-27', '2027-03-28', '2027-03-30']);
-  assert.match(skipped[1].reason, /změně času/);
+  assert.deepEqual(copied, ['2027-03-27', '2027-03-29', '2027-03-30', '2027-03-31']);
+  assert.deepEqual(skipped.map(({ date }) => date), ['2027-03-28']);
+  assert.match(skipped[0].reason, /změně času/);
   const result = await calendar('2027-03-29');
   assert.deepEqual(result.availability, { mode: 'available', ranges });
   assert.deepEqual(result.shifts.map(({ startAt, endAt }) => [startAt, endAt]), [
@@ -327,9 +327,54 @@ test('copying shift days preserves local times, skips configured days and is dri
     ['2027-03-29T10:00:00.000Z', '2027-03-29T14:00:00.000Z'],
   ]);
   assert.deepEqual(result.bookings, []);
-  assert.equal((await calendar('2027-03-27')).availability.mode, 'off');
-  assert.equal((await calendar('2027-03-30')).availability.mode, 'all-day');
+  for (const date of ['2027-03-27', '2027-03-30']) {
+    const target = await calendar(date);
+    assert.deepEqual(target.availability, { mode: 'available', ranges });
+    assert.equal(target.shifts.length, 2);
+  }
   assert.equal((await calendar('2027-03-29', other)).availability, null);
+});
+
+test('copying time off skips a booked day but replaces other shifts; a covering shift can still be copied', async (t) => {
+  const { request, login } = await listen(t);
+  const cookie = await login('driver1');
+  const allDay = tomorrow();
+  const sourceOff = shiftDay(allDay);
+  const bookedDay = shiftDay(sourceOff);
+  const unbookedDay = shiftDay(bookedDay);
+  const save = (date, mode, ranges = []) =>
+    request('/api/driver-calendar', { method: 'PUT', cookie, body: { date, mode, ranges } });
+  const calendar = async (date) => (await request(`/api/driver-calendar?date=${date}`, { cookie })).json();
+  const copy = async (sourceDate, dates) => {
+    const response = await request('/api/driver-calendar/copy', { method: 'POST', cookie, body: { sourceDate, dates } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  assert.equal((await save(allDay, 'all-day')).status, 204);
+  assert.equal((await save(sourceOff, 'off')).status, 204);
+  const ranges = [{ from: '10:00', to: '16:00' }];
+  assert.equal((await save(bookedDay, 'available', ranges)).status, 204);
+  assert.equal((await save(unbookedDay, 'all-day')).status, 204);
+  const pickupAt = addMinutes(slotsOn(bookedDay)[0], 12 * 60);
+  assert.equal((await request('/api/phone-bookings', { method: 'POST', cookie, body: {
+    ...booking(pickupAt), startAt: addMinutes(pickupAt, -30), endAt: addMinutes(pickupAt, 60),
+  } })).status, 201);
+  const before = await calendar(bookedDay);
+
+  assert.equal((await save(bookedDay, 'off')).status, 409);
+  const { copied, skipped } = await copy(sourceOff, [unbookedDay, bookedDay]);
+  assert.deepEqual(copied, [unbookedDay]);
+  assert.deepEqual(skipped.map(({ date }) => date), [bookedDay]);
+  assert.match(skipped[0].reason, /nepokryla přidělenou rezervaci/);
+  assert.deepEqual(await calendar(bookedDay), before);
+  const off = await calendar(unbookedDay);
+  assert.equal(off.availability.mode, 'off');
+  assert.deepEqual(off.shifts, []);
+
+  assert.deepEqual(await copy(allDay, [bookedDay]), { copied: [bookedDay], skipped: [] });
+  const updated = await calendar(bookedDay);
+  assert.equal(updated.availability.mode, 'all-day');
+  assert.deepEqual(updated.bookings, before.bookings);
 });
 
 test('replacing one day preserves neighboring days and rolls back if any reservation loses coverage', async (t) => {
@@ -625,6 +670,8 @@ test('DEMO online payments open to the driver on time and protect paid bookings 
   });
   const mutate = (requestId, action, fields = {}) => integration('reservation-payment', { requestId, action, phone, demoVersion, ...fields });
   const due = async () => (await (await integration('due', { driver: 'driver1' })).json()).bookings;
+  const confirm = (driver = 'driver1', version = demoVersion) =>
+    integration('confirm-reservation', { requestId: 'deferred', driver, phone, demoVersion: version });
   const snapshot = async () => (await (await integration('customer-reservations', { phone, demoVersion })).json());
   for (const [id, mode, offset] of [['deferred', 'card-later', 0], ['prepaid', 'card-now', 40], ['unpaid', 'card-later', 80],
     ['cash', 'cash', 120], ['fallback', 'card-later', 160]]) {
@@ -633,8 +680,16 @@ test('DEMO online payments open to the driver on time and protect paid bookings 
   assert.equal((await snapshot()).reservations.find(({ requestId }) => requestId === 'prepaid').payment.amountCzk, 420);
   now = addMinutes(pickupAt, -121);
   assert.deepEqual(await due(), []);
+  assert.equal((await confirm()).status, 409);
   now = addMinutes(pickupAt, -120);
   assert.deepEqual((await due()).map(({ requestId }) => requestId), ['deferred']);
+  assert.equal((await confirm('driver2')).status, 409);
+  assert.equal((await confirm('driver1', 42)).status, 409);
+  const confirmation = await confirm();
+  assert.equal(confirmation.status, 200);
+  assert.deepEqual(await confirmation.json(), { driverConfirmedAt: now });
+  assert.equal((await due())[0].driverConfirmedAt, now);
+  assert.equal((await due())[0].payment.state, 'unpaid');
   assert.equal((await mutate('deferred', 'cash-agreed', { driver: 'driver1', amountCzk: 480 })).status, 409);
   assert.equal((await mutate('deferred', 'pay', { amountCzk: 480, early: false })).status, 200);
   assert.equal((await mutate('deferred', 'pay', { amountCzk: 490 })).status, 409);

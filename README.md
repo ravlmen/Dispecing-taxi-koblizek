@@ -32,7 +32,7 @@ V kalendáři majitele má každý den s rezervací žluté zvýraznění a odzn
 
 Řidič má nahoře dvě volby: **Přehled jízd v kalendáři** otevře časový rozpis a telefonické objednávky, **Zadávání směn** zobrazí vlastní směny a po kliknutí na dnešní nebo budoucí den otevře úpravu dostupnosti. Vybrané datum při přepnutí zůstává stejné.
 
-V editoru uloženého dne lze zvolit **Kopírovat směny do dalších dnů**, zadat období až 31 dnů a odškrtnout dny, které se nemají měnit. Kopírují se uložené místní časy nebo režim dostupnosti, nikoli rezervace. Cíle s existující dostupností či směnou se přeskočí a zobrazí se důvod.
+V editoru uloženého dne lze zvolit **Kopírovat směny do dalších dnů**, zadat období až 31 dnů a odškrtnout dny, které se nemají měnit. Kopírují se uložené místní časy nebo režim dostupnosti, nikoli rezervace. Ve vybraných dnech se nahradí i existující směny nebo volno. Stejně jako při ruční úpravě musí nová dostupnost pokrýt celé obsazení přidělených rezervací; jinak den zůstane beze změny a u kopírování se zobrazí důvod.
 
 Denní rozpis vede od 00:00 do 24:00. Pokud obsazení pokračuje přes půlnoc, rezervace se zobrazí v obou dnech; odznak přesto počítá jen vyzvednutí. Mezi dny lze přejít přímo v rozpisu. Při změně času má den 23 nebo 25 skutečných hodin.
 
@@ -56,7 +56,7 @@ Sloupec **Platba** rozlišuje skutečné a simulované platby. U skutečné volb
 2. Na službě `taxi-app` nastavte `TAXI_BOOKING_URL=https://dispecing-taxi-koblizek.onrender.com` a nasaďte aplikaci. Klíč nepatří do adresy URL, do klientského kódu ani do Gitu.
 3. Na Renderu je přímá veřejná rezervace zakázaná i bez integračního klíče. Přímý testovací formulář s pevnou délkou jízdy je dostupný jen při místním spuštění bez integračního klíče.
 
-Od času odjezdu na přistavení uvidí přidělený řidič rezervaci v otevřené hlavní aplikaci. Po přijetí přejde mezi jeho přijaté jízdy. Nepřijaté rezervace zůstávají v kalendáři a jinému řidiči se automaticky nenabídnou. Starší rezervace bez údajů pro převod se nepřenášejí.
+Přidělený řidič může potvrdit online rezervaci hned, jak se objeví v hlavní aplikaci. Potvrzení ji nespustí ani nemění cenu či platbu. Do přijatých jízd ji převede od plánovaného výjezdu, jakmile je platba vyřešena. Ruční přesun na jiného řidiče předchozí potvrzení vynuluje. Nepřijaté rezervace se automaticky nenabídnou jinému řidiči.
 
 Telefonickou rezervaci může v dispečinku přidat majitel pro libovolného řidiče nebo řidič sám sobě. Zadejte trasu, vyzvednutí a celý čas obsazení. Rezervace blokuje termín ve směně, ale nikdy se nepřenese do hlavní aplikace a jede se na taxametr.
 

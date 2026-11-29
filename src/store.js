@@ -60,6 +60,7 @@ export function openStore(filename) {
     if (!columns.some(({ name }) => name === 'payment')) db.exec('ALTER TABLE bookings ADD COLUMN payment TEXT');
     if (!columns.some(({ name }) => name === 'cancelled_at')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_at TEXT');
     if (!columns.some(({ name }) => name === 'cancelled_by_owner')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_by_owner INTEGER NOT NULL DEFAULT 0');
+    if (!columns.some(({ name }) => name === 'driver_confirmed_at')) db.exec('ALTER TABLE bookings ADD COLUMN driver_confirmed_at TEXT');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
     db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
     db.exec('COMMIT');
@@ -113,7 +114,7 @@ export function openStore(filename) {
   const cancelBooking = db.prepare(`UPDATE bookings SET cancelled_at = :now, cancelled_by_owner = 1
     WHERE id = :id AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) > :now`);
   const moveBooking = db.prepare(`
-    UPDATE bookings AS target SET driver = :driver
+    UPDATE bookings AS target SET driver = :driver, driver_confirmed_at = NULL
     WHERE id = :id AND driver IS :expectedDriver AND driver IS NOT :driver
       AND cancelled_at IS NULL AND end_at IS NOT NULL AND COALESCE(busy_from, pickup_at) > :now
       AND EXISTS (
@@ -125,16 +126,22 @@ export function openStore(filename) {
   `);
   const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
   const paymentColumns = `payment, app_payload AS payload, busy_from AS busyFrom, end_at AS endAt,
-    cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner`;
+    cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner, driver_confirmed_at AS driverConfirmedAt`;
+  const visibleToDriver = `driver = :driver AND source IN ('app', 'app-demo') AND app_payload IS NOT NULL
+    AND cancelled_at IS NULL AND COALESCE(json_extract(payment, '$.state'), '') <> 'held'
+    AND CASE WHEN payment IS NULL THEN busy_from
+      ELSE min(busy_from, strftime('%Y-%m-%dT%H:%M:%fZ', pickup_at, '-2 hours')) END <= :now
+    AND end_at > :now`;
   const dueBookings = db.prepare(`
     SELECT id, request_id AS requestId, customer, phone, pickup, destination,
            pickup_at AS pickupAt, price_czk AS priceCzk, ${paymentColumns}
-    FROM bookings WHERE driver = ? AND source IN ('app', 'app-demo') AND app_payload IS NOT NULL
-      AND cancelled_at IS NULL
-      AND COALESCE(json_extract(payment, '$.state'), '') <> 'held'
-      AND CASE WHEN payment IS NULL THEN busy_from
-        ELSE min(busy_from, strftime('%Y-%m-%dT%H:%M:%fZ', pickup_at, '-2 hours')) END <= ?
-      AND end_at > ? ORDER BY busy_from, id
+    FROM bookings WHERE ${visibleToDriver} ORDER BY busy_from, id
+  `);
+  const confirmBooking = db.prepare(`
+    UPDATE bookings SET driver_confirmed_at = COALESCE(driver_confirmed_at, :now)
+    WHERE request_id = :requestId AND phone = :phone AND ${visibleToDriver}
+      AND (source = 'app' OR json_extract(payment, '$.demoVersion') IS :demoVersion)
+    RETURNING driver_confirmed_at AS driverConfirmedAt
   `);
   const customerReservations = db.prepare(`
     SELECT id, request_id AS requestId, pickup, destination, pickup_at AS pickupAt, price_czk AS priceCzk, ${paymentColumns}
@@ -253,7 +260,8 @@ export function openStore(filename) {
       if (source === 'app-demo' && payment && demoBlock.get(phone, payment.demoVersion)) return null;
       return book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload, payment: payment ? JSON.stringify(payment) : null });
     }),
-    dueBookings: (driver, now) => dueBookings.all(driver, now, now).map(unpack),
+    dueBookings: (driver, now) => dueBookings.all({ driver, now }).map(unpack),
+    confirmBooking: (booking) => confirmBooking.get(booking),
     customerReservations: (phone, now, version) => customerReservations.all(phone, version ?? null, now)
       .map((row) => row.payment ? unpack(row) : {
         id: row.id, requestId: row.requestId, pickup: row.pickup, destination: row.destination, pickupAt: row.pickupAt, priceCzk: row.priceCzk,
@@ -319,11 +327,9 @@ export function openStore(filename) {
       if (shift) clearAvailability.run(driver, end, start);
       return shift;
     }),
-    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }, { onlyIfEmpty = false } = {}) {
+    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }) {
       return write(() => {
         const existing = touchingShifts.all(driver, end, start);
-        if (onlyIfEmpty && (existing.some(({ startAt, endAt }) => startAt < end && endAt > start)
-          || savedAvailability.all(day).some((entry) => entry.driver === driver))) return 'occupied';
         const next = [...intervals];
         for (const shift of existing) {
           if (shift.startAt < start) next.push({ startAt: shift.startAt, endAt: start });

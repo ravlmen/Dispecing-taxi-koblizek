@@ -124,7 +124,7 @@
           </div>
         </form>
         <form id="copy-shifts" class="day-availability" hidden>
-          <p>Kopíruje se uložená dostupnost tohoto dne, ne neuložené změny. Dny s vlastní dostupností nebo směnou se nepřepíšou.</p>
+          <p>Kopíruje se uložená dostupnost, ne rozpracované změny ani rezervace. Ve vybraných dnech se přepíšou i už zadané směny nebo volno. Pokud by nová dostupnost nepokryla vaši přidělenou rezervaci, den zůstane beze změny.</p>
           <div class="availability-row">
             <label>První cílový den <input type="date" name="from" required></label>
             <label>Poslední cílový den <input type="date" name="to" required></label>
@@ -133,7 +133,7 @@
             <legend>Do kterých dnů kopírovat</legend>
             <div id="copy-shift-dates"></div>
           </fieldset>
-          <button type="submit">Zkopírovat do vybraných dnů</button>
+          <button type="submit">Nahradit dostupnost ve vybraných dnech</button>
           <p class="message" id="copy-shift-status" role="status"></p>
         </form>
         </dialog>

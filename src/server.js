@@ -341,6 +341,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           return send(res, 200, { date: day, slots });
         }
         case 'POST /api/integration/due':
+        case 'POST /api/integration/confirm-reservation':
         case 'POST /api/integration/reservation-payment':
         case 'POST /api/integration/customer-reservations':
         case 'POST /api/integration/availability':
@@ -356,6 +357,16 @@ export function createApp(filename, accounts, publicUrl = null, {
           const checkPhone = () => {
             if (typeof phone !== 'string' || !/^\d{7,15}$/.test(phone)) throw new HttpError(400, 'Neplatný telefon.');
           };
+          if (path.endsWith('/confirm-reservation')) {
+            checkPhone();
+            const result = store.confirmBooking({
+              phone, driver: text(body.driver, 'Řidič', 48), now: currentTime,
+              requestId: text(body.requestId, 'Identifikátor rezervace', 64),
+              demoVersion: Number.isSafeInteger(body.demoVersion) ? body.demoVersion : null,
+            });
+            if (!result) throw new HttpError(409, 'Tato plánovaná rezervace už není dostupná.');
+            return send(res, 200, result);
+          }
           if (path.endsWith('/customer-reservations')) {
             checkPhone();
             return send(res, 200, {
@@ -705,11 +716,8 @@ export function createApp(filename, accounts, publicUrl = null, {
               skipped.push({ date: target.day, reason: error.message });
               continue;
             }
-            const result = store.replaceDayShifts(driver, target, target.start, intervals, pattern, { onlyIfEmpty: true });
-            if (result === true) copied.push(target.day);
-            else skipped.push({ date: target.day, reason: result === 'occupied'
-              ? 'Den už má naplánovanou směnu nebo dostupnost.'
-              : 'Dostupnost by nepokryla přidělenou rezervaci.' });
+            if (store.replaceDayShifts(driver, target, target.start, intervals, pattern)) copied.push(target.day);
+            else skipped.push({ date: target.day, reason: 'Den zůstal beze změny: nová dostupnost by nepokryla přidělenou rezervaci.' });
           }
           return send(res, 200, { copied, skipped });
         }
