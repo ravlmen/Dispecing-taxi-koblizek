@@ -13,10 +13,20 @@ const assets = new Map([
   ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
+  ['/dispatch.webmanifest', ['dispatch.webmanifest', 'application/manifest+json']],
+  ...[48, 192, 512].map((size) => [`/dispatch-icon-${size}.png`, [`dispatch-icon-${size}.png`, 'image/png']]),
 ].map(([path, [file, type]]) => [path, {
-  type: `${type}; charset=utf-8`,
+  type: type.startsWith('image/') ? type : `${type}; charset=utf-8`,
   data: readFileSync(new URL(`../public/${file}`, import.meta.url)),
 }]));
+
+const dispatchHead = assets.get('/').data.toString('utf8').match(/^  (?:<title>|<meta name="theme-color"|<link rel="(?:icon|apple-touch-icon|manifest)").+$/gm).join('\n');
+
+function brandStaffPage(html) {
+  return html
+    .replace(/<title>[^<]*<\/title>|<link\b[^>]*\brel=["'](?:icon|apple-touch-icon|manifest)["'][^>]*>|<meta\b[^>]*\bname=["']theme-color["'][^>]*>/gi, '')
+    .replace(/<\/head>/i, `${dispatchHead}\n</head>`);
+}
 
 const sessionSeconds = 8 * 60 * 60;
 const loopback = '127.0.0.1';
@@ -282,7 +292,8 @@ export function createApp(filename, accounts, publicUrl = null, {
           : path.endsWith('.js') ? ['text/javascript', 'application/javascript']
           : path.endsWith('.css') ? ['text/css'] : ['application/json'];
         if (!types.includes(type) && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
-        const content = Buffer.from(await upstream.arrayBuffer());
+        const content = path === '/sprava-tymu' && upstream.ok
+          ? brandStaffPage(await upstream.text()) : Buffer.from(await upstream.arrayBuffer());
         res.writeHead(upstream.status, { 'Content-Type': `${type ?? 'application/json'}; charset=utf-8` });
         return res.end(content);
       }

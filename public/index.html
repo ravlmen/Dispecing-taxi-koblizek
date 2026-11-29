@@ -3,15 +3,25 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Taxi dispečink</title>
+  <title>Taxi Koblížek Dispečink</title>
+  <meta name="theme-color" content="#17181b">
+  <link rel="icon" type="image/png" sizes="48x48" href="/dispatch-icon-48.png">
+  <link rel="apple-touch-icon" sizes="192x192" href="/dispatch-icon-192.png">
+  <link rel="manifest" href="/dispatch.webmanifest">
   <link rel="stylesheet" href="/styles.css">
   <script type="module" src="/app.js"></script>
 </head>
 <body>
   <header>
-    <div class="wrap">
-      <p class="brand">TAXI / DISPEČINK</p>
-      <h1>Taxi dispečink</h1>
+    <div class="wrap dispatch-header-inner">
+      <div class="dispatch-brand">
+        <img src="/dispatch-icon-192.png" alt="" width="64" height="64">
+        <div>
+          <p class="brand">TAXI KOBLÍŽEK</p>
+          <h1>Taxi dispečink</h1>
+          <p class="dispatch-tagline">Směny, rezervace a vozový park</p>
+        </div>
+      </div>
       <nav aria-label="Hlavní navigace">
         <a href="#objednavka" aria-current="page">Objednat jízdu</a>
         <a href="#ridici">Řidiči</a>
@@ -41,6 +51,7 @@
 
     <section id="dispecink" class="panel" hidden>
       <div id="signin" hidden>
+        <p class="dispatch-eyebrow">Přístup pro tým</p>
         <h2 id="signin-title">Přihlášení do dispečinku</h2>
         <p>Při místním spuštění najdete přístupové údaje v terminálu. Pro online verzi vám je poskytne správce.</p>
         <form id="login">
@@ -57,6 +68,7 @@
       <p class="message" id="account-status" role="status"></p>
 
       <div id="driver" hidden>
+        <p class="dispatch-eyebrow">Řidičský přehled</p>
         <h2>Můj kalendář</h2>
         <p>Vidíte své směny a přidělené jízdy. Přehled všech řidičů má jen majitel. Časy zadávejte v českém časovém pásmu.</p>
         <div class="account">
@@ -109,7 +121,15 @@
       </div>
 
       <div id="owner" hidden>
-        <section aria-labelledby="owner-calendar-title">
+        <p class="dispatch-eyebrow">Majitelský přehled</p>
+        <nav class="owner-workspace-nav" aria-label="Majitelský dispečink">
+          <a href="/#majitel" aria-current="page"><strong>Směny a rezervace řidičů</strong><small>Kalendář a objednávky</small></a>
+          <div id="managed-staff" hidden>
+            <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
+            <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
+          </div>
+        </nav>
+        <section class="owner-workspace-card" aria-labelledby="owner-calendar-title">
           <div class="account">
             <h2 id="owner-calendar-title">Směny a rezervace řidičů</h2>
             <button type="button" class="secondary" id="refresh-owner-calendar">Obnovit kalendář</button>
@@ -123,9 +143,12 @@
           <p class="message" id="owner-calendar-status" role="status"></p>
           <div id="owner-calendar"></div>
         </section>
-        <div id="owner-phone"></div>
+        <details class="owner-workspace-card" id="owner-phone">
+          <summary>Zapsat telefonickou rezervaci</summary>
+        </details>
+        <section class="owner-workspace-card" aria-labelledby="all-bookings-title">
         <div class="account">
-          <h2>Všechny rezervace</h2>
+          <h2 id="all-bookings-title">Všechny rezervace</h2>
           <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
         </div>
         <section id="phone-section" hidden>
@@ -157,6 +180,7 @@
             <tbody id="booking-list"></tbody>
           </table>
         </div>
+        </section>
         <dialog id="move-booking-dialog" aria-labelledby="move-booking-title">
           <h3 id="move-booking-title">Přesunout rezervaci</h3>
           <p id="move-booking-summary"></p>
@@ -169,17 +193,16 @@
             <p class="message" id="move-booking-status" role="status"></p>
           </form>
         </dialog>
-        <p id="managed-staff" hidden><a href="/sprava-tymu">Spravovat zaměstnance a vozidla</a></p>
-        <section aria-labelledby="driver-priority-heading">
-          <h3 id="driver-priority-heading">Pořadí řidičů pro rezervace</h3>
+        <details class="owner-workspace-card">
+          <summary>Pořadí řidičů pro rezervace</summary>
           <p>Řidič na 1. místě má přednost. Pokud nemá směnu na celou dobu od výjezdu po návrat nebo je obsazený, rezervace se zkusí přidělit dalšímu.</p>
           <p id="driver-priority-mode"></p>
           <ol id="driver-priority-list"></ol>
           <button type="button" id="save-driver-priority" disabled>Uložit pořadí</button>
           <p class="message" id="driver-priority-status" role="status"></p>
-        </section>
-        <div id="local-staff">
-        <h3>Účty řidičů</h3>
+        </details>
+        <details class="owner-workspace-card" id="local-staff">
+        <summary>Místní účty řidičů</summary>
         <form id="create-driver">
           <label>Jméno řidiče <input name="name" maxlength="100" required></label>
           <label>Uživatelské jméno (bez diakritiky)
@@ -189,10 +212,10 @@
         </form>
         <p class="message" id="drivers-status" role="status"></p>
         <ul id="driver-list" class="shift-list"></ul>
-        </div>
+        </details>
       </div>
     </section>
-    <footer>Zkušební verze · Používejte pouze testovací údaje.</footer>
+    <footer>Taxi Koblížek <span aria-hidden="true">/</span> Dispečink</footer>
   </main>
 </body>
 </html>

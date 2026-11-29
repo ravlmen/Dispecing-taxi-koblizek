@@ -1,0 +1,15 @@
+{
+  "id": "/",
+  "name": "Taxi Koblížek Dispečink",
+  "short_name": "Dispečink",
+  "lang": "cs",
+  "start_url": "/#dispecink",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f4f3ef",
+  "theme_color": "#17181b",
+  "icons": [
+    { "src": "/dispatch-icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/dispatch-icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

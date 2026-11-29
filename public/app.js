@@ -830,7 +830,7 @@ async function navigate() {
   const staff = ['#ridici', '#majitel', '#dispecink'].includes(hash);
   byId('objednavka').hidden = staff;
   byId('dispecink').hidden = !staff;
-  for (const link of document.querySelectorAll('nav a')) {
+  for (const link of document.querySelectorAll('header nav a')) {
     if (link.hash === (staff ? hash : '#objednavka')) link.setAttribute('aria-current', 'page');
     else link.removeAttribute('aria-current');
   }

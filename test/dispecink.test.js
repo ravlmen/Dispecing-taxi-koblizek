@@ -64,6 +64,10 @@ test('shared staff management is owner-only and calendar login uses the existing
       return res.end(JSON.stringify(employee));
     }
     if (req.url === '/api/dispatch-staff/directory') return res.end(JSON.stringify({ drivers: [employee] }));
+    if (req.url === '/sprava-tymu') {
+      res.setHeader('Content-Type', 'text/html');
+      return res.end('<html><head><title>Zákaznická aplikace</title><link rel="icon" href="/taxi-koblizek-logo.png"></head></html>');
+    }
     assert.equal(req.url, '/api/driver/vehicles');
     assert.equal(req.method, 'POST');
     assert.deepEqual(JSON.parse((await Array.fromAsync(req)).join('')), { name: 'Test', plate: 'ABC' });
@@ -76,6 +80,13 @@ test('shared staff management is owner-only and calendar login uses the existing
   const staff = createStaffClient(`http://127.0.0.1:${upstream.address().port}`, key);
   const { request, login } = await listen(t, ':memory:', null, { staff });
   const owner = await login('owner');
+  assert.equal((await request('/sprava-tymu')).status, 401);
+  const staffPage = await request('/sprava-tymu', { cookie: owner });
+  assert.equal(staffPage.status, 200);
+  const staffHtml = await staffPage.text();
+  assert.match(staffHtml, /<title>Taxi Koblížek Dispečink<\/title>/);
+  assert.match(staffHtml, /rel="manifest" href="\/dispatch\.webmanifest"/);
+  assert.doesNotMatch(staffHtml, /taxi-koblizek-logo\.png/);
   const loginResponse = await request('/api/login', {
     method: 'POST', body: { username: 'nickname', code: 'shared-test-password' },
   });
@@ -101,6 +112,28 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(calendar.drivers[0].shifts[0].startAt, startAt);
   version += 1;
   assert.equal((await request('/api/shifts', { cookie: driver })).status, 401);
+});
+
+test('dispatcher branding provides a usable home screen shortcut and PNG icons', async (t) => {
+  const { request } = await listen(t);
+  const html = await (await request('/')).text();
+  assert.match(html, /rel="icon" type="image\/png" sizes="48x48" href="\/dispatch-icon-48\.png"/);
+  assert.match(html, /rel="apple-touch-icon" sizes="192x192" href="\/dispatch-icon-192\.png"/);
+  assert.match(html, /rel="manifest" href="\/dispatch\.webmanifest"/);
+  const manifestResponse = await request('/dispatch.webmanifest');
+  assert.match(manifestResponse.headers.get('content-type'), /^application\/manifest\+json\b/);
+  const manifest = await manifestResponse.json();
+  assert.equal(manifest.start_url, '/#dispecink');
+  assert.equal(manifest.display, 'standalone');
+  assert.deepEqual(manifest.icons.map(({ sizes }) => sizes), ['192x192', '512x512']);
+  for (const { src, sizes, type } of [{ src: '/dispatch-icon-48.png', sizes: '48x48', type: 'image/png' }, ...manifest.icons]) {
+    const response = await request(src);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), type);
+    const png = Buffer.from(await response.arrayBuffer());
+    assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+    assert.equal(`${png.readUInt32BE(16)}x${png.readUInt32BE(20)}`, sizes);
+  }
 });
 const timeTomorrow = (hour) => slotsOn(tomorrow()).find((slot) => slot.endsWith(`${hour}:00:00.000Z`));
 const booking = (pickupAt) => ({

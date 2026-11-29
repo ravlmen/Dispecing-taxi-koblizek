@@ -50,10 +50,13 @@ Telefonickou rezervaci může v dispečinku přidat majitel pro libovolného ři
 
 ### Společná správa zaměstnanců a vozidel
 
+Dispečink má vlastní ikonu v záložce i pro zástupce na ploše. Na telefonu otevřete dispečink v prohlížeči a z nabídky zvolte **Přidat na plochu** (případně **Nainstalovat aplikaci**, pokud ji prohlížeč nabízí). Zástupce otevírá přihlášení do dispečinku a vyžaduje internet.
+Černo-žlutý vzhled je vyhrazený dispečinku včetně správy zaměstnanců a vozidel. Kalendář nadále rozlišuje dostupné směny a dny volna vlastními barvami.
+
 1. Nasaďte nové verze obou aplikací a zazálohujte jejich databáze. Pokud už máte směny nebo rezervace vedené pod samostatnými účty dispečinku, před přepnutím ověřte, že existující `TAXI_BOOKING_DRIVERS` na službě `taxi-app` páruje každého takového řidiče se správným účtem. Ponechte tuto mapu, aby historické položky zůstaly pod stejnou identitou. Samostatné účty bez párování se automaticky nepřevádějí.
 2. Na obou službách nastavte stejný nový tajný `TAXI_STAFF_KEY`, odlišný od `TAXI_BOOKING_KEY`. Vygenerujte jej například příkazem `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`. Klíč nepatří do repozitáře ani do prohlížeče.
 3. Pouze na dispečinku nastavte `TAXI_STAFF_URL=https://app.taxikoblizek.cz`. Restartujte obě služby s novým nastavením. Do konfigurace stávající databáze hlavní aplikace nezasahujte.
-4. V dispečinku otevřete **Majitel → Spravovat zaměstnance a vozidla**. Úpravy, archiv, nastavení SMS a vzdálené odhlášení pracují nad stávající databází hlavní aplikace. Na `app.taxikoblizek.cz` jsou sekce **Zaměstnanci** a **Vozidla** jen pro čtení. Řidiči používají pro dispečink stejné jméno a heslo jako v aplikaci. Pro nové účty už se `TAXI_BOOKING_DRIVERS` nevyplňuje.
+4. V části **Majitel** přepínejte mezi **Směny a rezervace řidičů**, **Zaměstnanci** a **Vozidla**. Telefonický zápis a pořadí přiřazování řidičů se rozbalují v přehledu směn. Úpravy, archiv, nastavení SMS a vzdálené odhlášení pracují nad stávající databází hlavní aplikace. Na `app.taxikoblizek.cz` jsou sekce **Zaměstnanci** a **Vozidla** jen pro čtení. Řidiči používají pro dispečink stejné jméno a heslo jako v aplikaci. Pro nové účty už se `TAXI_BOOKING_DRIVERS` nevyplňuje.
 
 Okamžité jízdy nejsou součástí tohoto kalendáře. Pokud stejný řidič vyřizuje i okamžité jízdy, musí při jejich přijímání ručně respektovat plánované rezervace. Neměňte nastavení stávající domény `app.taxikoblizek.cz`.
 
