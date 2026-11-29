@@ -34,6 +34,8 @@ V kalendáři majitele má každý den s rezervací žluté zvýraznění a odzn
 
 Denní rozpis vede od 00:00 do 24:00. Pokud obsazení pokračuje přes půlnoc, rezervace se zobrazí v obou dnech; odznak přesto počítá jen vyzvednutí. Mezi dny lze přejít přímo v rozpisu. Při změně času má den 23 nebo 25 skutečných hodin.
 
+Vpravo u každé hodiny je zeleně vyznačená směna (u majitele i se jménem řidiče), včetně části hodiny při začátku či konci směny. Zelená neznamená volno. Rezervace uvádí zvlášť čas vyzvednutí, odhad trvání samotné jízdy, pokud je známý, a celý blok obsazení řidiče.
+
 Majitel může z denního seznamu odebrat rezervaci před začátkem obsazení. Odebrání vyžaduje dvě potvrzení **Ano**; volba **Ne** v kterémkoli kroku nic nemění. Zrušená rezervace už neblokuje termín a zmizí z kalendáře; v celkovém přehledu zůstane označená jako zrušená. Případná platba kartou se automaticky nevrací.
 
 ## Propojení s webem a aplikací

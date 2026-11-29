@@ -173,7 +173,11 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .day-reservations-content { margin-top: .65rem; }
 .day-hours { display: grid; gap: .4rem; list-style: none; padding: 0 .25rem 0 0; margin: .65rem 0 0; max-height: 34rem; overflow: auto; }
 .day-hours:focus-visible { outline: 2px solid #946600; outline-offset: 2px; }
-.day-hour-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; }
+.day-hour-header, .day-hour-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; }
+.day-hour-header { justify-content: space-between; }
+.day-hour-shifts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; margin-inline-start: auto; }
+.day-hour-shift { padding: .2rem .55rem; border-radius: .4rem; background: #d7f0e2; color: #145942; font-size: .85rem; font-weight: 750; }
+.day-booking-range { font-weight: 700; font-variant-numeric: tabular-nums; }
 .day-hours-navigation { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
 .day-hours > li > ul { margin-top: .35rem; }
 .day-hours > li small { color: var(--dispatch-muted); }
