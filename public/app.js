@@ -1,4 +1,4 @@
-import { bookingDays, dateFormat, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+import { addMinutes, bookingDays, dateFormat, hoursOn, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
 
 const byId = (id) => document.getElementById(id);
@@ -13,6 +13,10 @@ const bookingDay = byId('booking-day');
 const bookingSlot = byId('booking-slot');
 const bookingButton = byId('booking').querySelector('button[type="submit"]');
 const driverDay = byId('driver-day');
+let driverWorkspace = 'rides';
+const driverDayReservations = byId('driver-day-reservations');
+const driverDayReservationsTitle = driverDayReservations.querySelector('summary');
+const driverDayReservationsContent = driverDayReservations.querySelector('.day-reservations-content');
 const dayAvailabilityForm = byId('day-availability');
 const dayAvailabilityDialog = byId('day-availability-dialog');
 const closeDayAvailability = byId('close-day-availability');
@@ -34,7 +38,9 @@ let overviewDrivers = [];
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay, load: (from, to) => overview('driver', from, to),
-  onDayClick: openDayAvailability,
+  dayDetails: driverDayReservations,
+  showBookings: () => driverWorkspace === 'rides',
+  onEditDay: (day) => void openDayAvailability(day),
   onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
 });
 const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
@@ -123,31 +129,128 @@ function renderOwnerDayReservations(calendar) {
   const entries = [
     ...calendar.drivers.flatMap(({ name, bookings }) => bookings.map((booking) => ({ booking, driver: name }))),
     ...calendar.unassigned.map((booking) => ({ booking, driver: 'Nepřiděleno' })),
-  ].filter(({ booking }) => localDay(booking.pickupAt) === calendar.date)
-    .sort((a, b) => a.booking.pickupAt.localeCompare(b.booking.pickupAt) || a.booking.id - b.booking.id);
-  const date = ownerDayFormat.format(new Date(`${calendar.date}T12:00:00Z`));
-  ownerDayReservationsTitle.textContent = `Rezervace na ${date} · ${entries.length}`;
-  if (!entries.length) {
-    ownerDayReservationsContent.textContent = 'Na tento den nejsou žádné rezervace.';
-    return;
+  ];
+  renderDayReservations(calendar.date, entries, ownerDayReservationsTitle, ownerDayReservationsContent, true);
+}
+
+function openPhoneBooking(at) {
+  const form = byId('phone-booking');
+  for (const [field, instant] of [['pickupAt', at], ['startAt', at], ['endAt', addMinutes(at, 60)]]) {
+    const value = localMinute(instant);
+    form.elements.namedItem(field).value = pragueInstants(value).length === 1 ? value : '';
   }
-  const list = document.createElement('ul');
-  for (const { booking, driver } of entries) {
-    const item = listItem('');
-    const heading = document.createElement('strong');
-    heading.textContent = `${formatAt(booking.pickupAt)} · Řidič: ${driver}`;
-    const route = document.createElement('p');
-    route.textContent = `${booking.pickup} → ${booking.destination}`;
-    const customer = document.createElement('p');
-    customer.textContent = `#${booking.id} · ${booking.customer}, ${booking.phone}`;
-    item.append(heading, route, customer, bookingSourceBadge(booking.source));
-    const action = moveBookingButton(booking);
-    if (action) item.append(action);
-    const cancel = cancelBookingButton(booking);
-    if (cancel) item.append(cancel);
-    list.append(item);
+  if (user.role === 'owner' && ownerDriver.value &&
+      [...byId('phone-driver').options].some(({ value }) => value === ownerDriver.value)) {
+    byId('phone-driver').value = ownerDriver.value;
   }
-  ownerDayReservationsContent.replaceChildren(list);
+  byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').open = true;
+  message('phone-status');
+  form.elements.namedItem('pickupAt').focus();
+}
+
+const phonePickup = byId('phone-booking').elements.namedItem('pickupAt');
+phonePickup.addEventListener('change', () => {
+  if (!phonePickup.value) return;
+  const [pickup, repeated] = pragueInstants(phonePickup.value);
+  if (!pickup || repeated) return;
+  const start = phonePickup.form.elements.namedItem('startAt');
+  const end = phonePickup.form.elements.namedItem('endAt');
+  if (!start.value || start.value > phonePickup.value) start.value = phonePickup.value;
+  const suggestedEnd = localMinute(addMinutes(pickup, 60));
+  if ((!end.value || end.value <= phonePickup.value) && pragueInstants(suggestedEnd).length === 1) end.value = suggestedEnd;
+});
+
+function calendarAction(text, action) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = text;
+  button.addEventListener('click', action);
+  return button;
+}
+
+function renderDayReservations(day, entries, title, content, owner = false) {
+  const date = ownerDayFormat.format(new Date(`${day}T12:00:00Z`));
+  const ordered = [...entries].sort((a, b) => a.booking.pickupAt.localeCompare(b.booking.pickupAt) || a.booking.id - b.booking.id);
+  const count = ordered.filter(({ booking }) => localDay(booking.pickupAt) === day).length;
+  title.textContent = `Rezervace na ${date} · ${count}`;
+  const note = document.createElement('p');
+  note.textContent = 'Přehled od půlnoci do půlnoci. Rezervace přes půlnoc uvidíte v obou dnech.';
+  const dayInput = owner ? ownerDay : driverDay;
+  const navigation = document.createElement('div');
+  navigation.className = 'day-hours-navigation';
+  for (const [label, offset] of [['← Předchozí den', -1], ['Další den →', 1]]) {
+    navigation.append(calendarAction(label, () => {
+      dayInput.value = shiftDay(day, offset);
+      dayInput.dispatchEvent(new Event('change'));
+      title.focus();
+    }));
+  }
+  content.replaceChildren(note, navigation);
+  const list = document.createElement('ol');
+  list.className = 'day-hours';
+  list.setAttribute('aria-label', 'Hodinový přehled rezervací');
+  list.tabIndex = 0;
+  const nextMinute = new Date(Math.floor(Date.now() / 60000) * 60000 + 60000).toISOString();
+  const hours = hoursOn(day);
+  const dayEnd = hours.at(-1).end;
+  for (const { start, end, label } of hours) {
+    const row = listItem('');
+    const header = document.createElement('div');
+    header.className = 'day-hour-header';
+    const time = document.createElement('strong');
+    time.textContent = label;
+    header.append(time);
+    const pickup = start > nextMinute ? start : nextMinute;
+    if (pickup < end && pragueInstants(localMinute(pickup)).length === 1) {
+      const add = calendarAction('Přidat rezervaci', () => openPhoneBooking(pickup));
+      add.setAttribute('aria-label', `Přidat rezervaci v ${label}`);
+      header.append(add);
+    }
+    row.append(header);
+    const reservations = document.createElement('ul');
+    for (const { booking, driver } of ordered) {
+      const picksUp = start <= booking.pickupAt && booking.pickupAt < end;
+      const occupies = booking.busyFrom < end && booking.endAt > start;
+      if (!picksUp && !occupies) continue;
+      const name = owner ? ` · Řidič: ${driver}` : '';
+      const item = listItem('');
+      item.className = picksUp ? 'day-hour-pickup' : 'day-hour-continuation';
+      if (picksUp) {
+        const heading = document.createElement('strong');
+        heading.textContent = `Vyzvednutí ${localMinute(booking.pickupAt).slice(-5)}${name}`;
+        const route = document.createElement('p');
+        route.textContent = `${booking.pickup} → ${booking.destination}`;
+        const customer = document.createElement('p');
+        customer.textContent = `#${booking.id} · ${booking.customer}, ${booking.phone}${booking.note ? ` · ${booking.note}` : ''}`;
+        item.append(heading, route, customer, bookingSourceBadge(booking.source));
+        if (owner) {
+          for (const action of [moveBookingButton(booking), cancelBookingButton(booking)]) {
+            if (action) item.append(action);
+          }
+        }
+      } else {
+        item.textContent = `Rezervace č. ${booking.id}${name} · vyzvednutí ${formatAt(booking.pickupAt)}`;
+      }
+      if (booking.endAt) {
+        const occupancy = document.createElement('p');
+        const fromPrevious = localDay(booking.busyFrom) < day;
+        const intoNext = booking.endAt > dayEnd;
+        const carry = [fromPrevious && 'Pokračuje z předchozího dne', intoNext && 'Přesahuje do dalšího dne'].filter(Boolean).join(' · ');
+        occupancy.textContent = `${booking.source === 'app-demo' ? 'Testovací blok' : 'Obsazení'}: ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${carry ? ` · ${carry}` : ''}`;
+        item.append(occupancy);
+      }
+      reservations.append(item);
+    }
+    if (reservations.childElementCount) row.append(reservations);
+    else {
+      const empty = document.createElement('small');
+      empty.textContent = 'Bez rezervací';
+      row.append(empty);
+    }
+    list.append(row);
+  }
+  content.append(list);
 }
 
 function renderOwnerCalendar() {
@@ -315,6 +418,23 @@ prioritySaveButton.addEventListener('click', async () => {
   }
 });
 
+function setDriverWorkspace(workspace) {
+  driverWorkspace = workspace;
+  const rides = workspace === 'rides';
+  byId('driver-rides-tab').setAttribute('aria-pressed', String(rides));
+  byId('driver-shifts-tab').setAttribute('aria-pressed', String(!rides));
+  byId('driver-rides-panel').hidden = !rides;
+  byId('driver-shifts-panel').hidden = rides;
+  byId('driver-calendar-heading').textContent = rides ? 'Přehled jízd v kalendáři' : 'Zadávání směn';
+  driverShiftOverview.render();
+}
+
+byId('driver-rides-tab').addEventListener('click', () => setDriverWorkspace('rides'));
+byId('driver-shifts-tab').addEventListener('click', () => setDriverWorkspace('shifts'));
+byId('edit-driver-day').addEventListener('click', () => {
+  if (driverDay.value && driverDay.value >= localDay(Date.now())) void openDayAvailability(driverDay.value);
+});
+
 function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   accountVersion += 1;
   user = nextUser;
@@ -327,7 +447,9 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('managed-staff').hidden = !managedStaff;
   byId('local-staff').hidden = managedStaff;
   byId('shift-list').replaceChildren();
-  byId('driver-jobs').replaceChildren();
+  driverDayReservations.open = false;
+  driverDayReservationsTitle.textContent = 'Rezervace vybraného dne';
+  driverDayReservationsContent.replaceChildren();
   byId('booking-list').replaceChildren();
   byId('driver-list').replaceChildren();
   prioritySaving = false;
@@ -336,6 +458,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   ownerCalendar = null;
   overviewDrivers = [];
   driverShiftOverview.reset();
+  setDriverWorkspace('rides');
   ownerShiftOverview.reset();
   ownerDayReservations.open = false;
   ownerDayReservationsTitle.textContent = 'Rezervace vybraného dne';
@@ -354,6 +477,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('create-driver').reset();
   byId('phone-booking').reset();
   const phoneSection = byId('phone-section');
+  byId('owner-phone').open = byId('driver-phone').open = false;
   phoneSection.hidden = !user;
   if (user) byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').append(phoneSection);
   byId('phone-driver-label').hidden = user?.role !== 'owner';
@@ -381,16 +505,26 @@ async function loadShifts() {
   const version = accountVersion;
   const request = ++calendarVersion;
   const day = driverDay.value;
+  byId('edit-driver-day').disabled = !day || day < localDay(Date.now());
   void driverShiftOverview.refresh();
   message('saved-day-availability');
   byId('shift-list').replaceChildren();
-  byId('driver-jobs').replaceChildren();
+  driverDayReservationsTitle.textContent = 'Rezervace vybraného dne';
+  driverDayReservationsContent.textContent = day ? 'Načítám rezervace…' : 'Vyberte den v kalendáři.';
   if (!day) {
     message('shift-status', 'Vyberte den v kalendáři.');
     return;
   }
-  const { shifts, bookings, availability } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+  let calendar;
+  try {
+    calendar = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+  } catch (error) {
+    if (version !== accountVersion || request !== calendarVersion) return;
+    driverDayReservationsContent.textContent = 'Rezervace dne se nepodařilo načíst. Zkuste obnovit kalendář.';
+    throw error;
+  }
   if (version !== accountVersion || request !== calendarVersion) return;
+  const { shifts, bookings, availability } = calendar;
   message('saved-day-availability', `Zadaná dostupnost: ${availabilityDescription(availability, shifts)}`);
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
@@ -423,8 +557,7 @@ async function loadShifts() {
     item.textContent = 'V tento den nemáte žádnou směnu.';
     byId('shift-list').append(item);
   }
-  byId('driver-jobs').replaceChildren(...bookings.map(bookingItem));
-  if (!bookings.length) byId('driver-jobs').append(listItem('V tento den nemáte žádnou přidělenou jízdu.'));
+  renderDayReservations(day, bookings.map((booking) => ({ booking })), driverDayReservationsTitle, driverDayReservationsContent);
 }
 
 function updateDayAvailability() {
@@ -884,9 +1017,11 @@ bindForm('phone-booking', async (form) => {
     if (user.role === 'owner') {
       ownerDay.value = localDay(data.pickupAt);
       ownerDriver.value = data.driver;
+      ownerDayReservations.open = true;
       await Promise.all([loadOwnerCalendar(), loadBookings()]);
     } else {
       driverDay.value = localDay(data.pickupAt);
+      driverDayReservations.open = true;
       await refreshCalendar();
     }
   } catch (error) {

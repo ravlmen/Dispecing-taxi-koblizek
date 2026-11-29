@@ -87,7 +87,7 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
   margin-bottom: 1.25rem;
 }
 .owner-workspace-nav #managed-staff { display: contents; }
-.owner-workspace-nav a {
+.owner-workspace-nav a, .driver-workspace-nav button {
   display: grid;
   gap: .2rem;
   padding: .8rem 1rem;
@@ -96,8 +96,9 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
   border: 1px solid var(--dispatch-border);
   border-radius: .75rem;
 }
-.owner-workspace-nav a:hover { border-color: #8294a7; }
-.owner-workspace-nav a[aria-current="page"] { background: var(--dispatch-yellow); border-color: #906500; }
+.owner-workspace-nav a:hover, .driver-workspace-nav button:hover { border-color: #8294a7; }
+.owner-workspace-nav a[aria-current="page"], .driver-workspace-nav button[aria-pressed="true"] { background: var(--dispatch-yellow); border-color: #906500; }
+.driver-workspace-nav button { text-align: start; }
 .owner-workspace-nav small { color: #40434a; font-weight: 500; }
 .owner-workspace-card {
   min-width: 0;
@@ -169,7 +170,15 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   border-radius: .65rem; background: #fff6d8; overflow-wrap: anywhere;
 }
 .owner-day-reservations summary { font-weight: 750; cursor: pointer; scroll-margin-block: 1rem; }
-#owner-day-reservations-content { margin-top: .65rem; }
+.day-reservations-content { margin-top: .65rem; }
+.day-hours { display: grid; gap: .4rem; list-style: none; padding: 0 .25rem 0 0; margin: .65rem 0 0; max-height: 34rem; overflow: auto; }
+.day-hours:focus-visible { outline: 2px solid #946600; outline-offset: 2px; }
+.day-hour-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .35rem; }
+.day-hours-navigation { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
+.day-hours > li > ul { margin-top: .35rem; }
+.day-hours > li small { color: var(--dispatch-muted); }
+.day-hours li.day-hour-pickup { border-inline-start: .25rem solid #946600; background: #fff6d8; }
+.day-hours li.day-hour-continuation { border-inline-start: .25rem solid #9a7d42; background: #faf6ea; }
 .owner-day-reservations ul { display: grid; gap: .5rem; list-style: none; padding: 0; margin: 0; }
 .owner-day-reservations li { padding: .65rem; border: 1px solid var(--dispatch-border); border-radius: .5rem; background: #fff; }
 .owner-day-reservations li p { margin: .25rem 0; }

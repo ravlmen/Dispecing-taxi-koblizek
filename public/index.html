@@ -69,14 +69,31 @@
 
       <div id="driver" hidden>
         <p class="dispatch-eyebrow">Řidičský přehled</p>
-        <h2>Můj kalendář</h2>
+        <div class="owner-workspace-nav driver-workspace-nav" role="group" aria-label="Řidičský dispečink">
+          <button type="button" id="driver-rides-tab" aria-controls="driver-rides-panel" aria-pressed="true"><strong>Přehled jízd v kalendáři</strong><small>Rezervace a telefonické objednávky</small></button>
+          <button type="button" id="driver-shifts-tab" aria-controls="driver-shifts-panel" aria-pressed="false"><strong>Zadávání směn</strong><small>Dostupnost a správa vlastních směn</small></button>
+        </div>
+        <h2 id="driver-calendar-heading">Přehled jízd v kalendáři</h2>
         <p>Vidíte své směny a přidělené jízdy. Přehled všech řidičů má jen majitel. Časy zadávejte v českém časovém pásmu.</p>
         <div class="account">
           <label>Den v kalendáři <input type="date" id="driver-day" required></label>
           <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
         </div>
-        <section id="driver-shift-overview" aria-label="Vizuální přehled směn"></section>
-        <p>Klepnutím na dnešní nebo budoucí den v kalendáři upravíte jeho dostupnost.</p>
+        <section id="driver-shift-overview" aria-label="Vizuální přehled směn a rezervací"></section>
+        <p class="message" id="shift-status" role="status"></p>
+        <section id="driver-rides-panel" aria-labelledby="driver-rides-tab">
+        <p>Klepnutím na den otevřete hodinový přehled. U budoucí hodiny můžete přidat telefonickou rezervaci.</p>
+        <details id="driver-day-reservations" class="owner-day-reservations">
+          <summary>Rezervace vybraného dne</summary>
+          <div class="day-reservations-content"></div>
+        </details>
+        <details id="driver-phone">
+          <summary>Zapsat telefonickou rezervaci</summary>
+        </details>
+        </section>
+        <section id="driver-shifts-panel" aria-labelledby="driver-shifts-tab" hidden>
+        <p>Klepnutím na dnešní nebo budoucí den upravíte jeho dostupnost.</p>
+        <button type="button" class="secondary" id="edit-driver-day">Upravit dostupnost / směnu</button>
         <p id="saved-day-availability" role="status"></p>
         <dialog id="day-availability-dialog" aria-labelledby="day-availability-title">
           <div class="account">
@@ -112,12 +129,9 @@
             <div class="actions"><button type="submit">Přidat směnu</button></div>
           </form>
         </details>
-        <p class="message" id="shift-status" role="status"></p>
         <h3>Směny ve vybraný den</h3>
         <ul id="shift-list" class="shift-list"></ul>
-        <h3>Přidělené jízdy ve vybraný den</h3>
-        <ul id="driver-jobs" class="shift-list"></ul>
-        <div id="driver-phone"></div>
+        </section>
       </div>
 
       <div id="owner" hidden>
@@ -144,7 +158,7 @@
           <p class="message" id="cancel-booking-result" role="status"></p>
           <details id="owner-day-reservations" class="owner-day-reservations">
             <summary id="owner-day-reservations-title">Rezervace vybraného dne</summary>
-            <div id="owner-day-reservations-content" aria-live="polite"></div>
+            <div id="owner-day-reservations-content" class="day-reservations-content"></div>
           </details>
           <div id="owner-calendar"></div>
         </section>
@@ -159,6 +173,7 @@
         <section id="phone-section" hidden>
           <h3>Telefonická rezervace (taxametr)</h3>
           <p>Zapíše se jen do kalendáře. Zadejte celý čas obsazení řidiče včetně přistavení a případného návratu.</p>
+          <p>Po výběru hodiny se nabídne hodinový blok. Upravte ho podle skutečné délky jízdy.</p>
           <p>Limit 120 minut platí jen pro zákaznickou volbu „Objednat na později“, ne pro ruční telefonický zápis.</p>
           <form id="phone-booking">
             <label id="phone-driver-label">Řidič <select name="driver" id="phone-driver" required></select></label>

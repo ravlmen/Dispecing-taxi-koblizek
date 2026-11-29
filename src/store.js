@@ -162,6 +162,9 @@ export function openStore(filename) {
   const overviewBookingPickups = db.prepare(`
     SELECT pickup_at AS pickupAt FROM bookings
     WHERE cancelled_at IS NULL AND pickup_at >= ? AND pickup_at < ?`);
+  const overviewDriverBookingPickups = db.prepare(`
+    SELECT pickup_at AS pickupAt FROM bookings
+    WHERE driver = ? AND cancelled_at IS NULL AND pickup_at >= ? AND pickup_at < ?`);
   const shifts = db.prepare(`
     SELECT id, start_at AS startAt, end_at AS endAt
     FROM shifts WHERE driver = ? ORDER BY start_at, id
@@ -290,12 +293,12 @@ export function openStore(filename) {
         shifts: overviewShifts.all(end, start, driver, driver),
         daysOff: overviewDaysOff.all(from, to, driver, driver),
       };
-      if (driver === null) {
-        overview.bookingDays = {};
-        for (const { pickupAt } of overviewBookingPickups.iterate(start, end)) {
-          const day = localDay(pickupAt);
-          overview.bookingDays[day] = (overview.bookingDays[day] ?? 0) + 1;
-        }
+      overview.bookingDays = {};
+      const pickups = driver === null ? overviewBookingPickups.iterate(start, end)
+        : overviewDriverBookingPickups.iterate(driver, start, end);
+      for (const { pickupAt } of pickups) {
+        const day = localDay(pickupAt);
+        overview.bookingDays[day] = (overview.bookingDays[day] ?? 0) + 1;
       }
       return overview;
     },

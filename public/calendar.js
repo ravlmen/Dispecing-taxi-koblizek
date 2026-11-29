@@ -44,3 +44,18 @@ export function slotsOn(day) {
   for (let at = start; at < end; at = addMinutes(at, stepMinutes)) slots.push(at);
   return slots;
 }
+
+export function hoursOn(day) {
+  const start = pragueInstants(`${day}T00:00`)[0];
+  const end = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+  const hours = [];
+  for (let at = start; at < end; at = addMinutes(at, 60)) {
+    const time = localMinute(at);
+    const occurrences = pragueInstants(time);
+    hours.push({
+      start: at, end: addMinutes(at, 60),
+      label: time.slice(-5) + (occurrences.length > 1 ? (at === occurrences[0] ? ' (letní)' : ' (zimní)') : ''),
+    });
+  }
+  return hours;
+}
