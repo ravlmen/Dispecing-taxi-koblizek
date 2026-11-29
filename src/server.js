@@ -406,6 +406,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           const returnMinutes = routeMinutes(body.returnMinutes, 0);
           const start = (at) => addMinutes(at, -approach);
           const end = (at) => addMinutes(at, ride + returnMinutes);
+          const earliestPickup = addMinutes(currentTime, 120);
           if (path.endsWith('/availability')) {
             const date = bookingDay(body.date, currentTime);
             const { time } = body;
@@ -414,8 +415,11 @@ export function createApp(filename, accounts, publicUrl = null, {
             }
             const candidates = time === undefined ? slotsOn(date) : pragueInstants(`${date}T${time}`);
             if (!candidates.length) throw new HttpError(422, 'Tento čas kvůli změně času v daný den neexistuje.');
-            return send(res, 200, { time, slots: candidates.filter((at) =>
-              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed, demo ? 'app-demo' : 'app')) });
+            const eligibleTimes = candidates.filter((at) => at >= earliestPickup);
+            return send(res, 200, { time, slots: eligibleTimes.filter((at) =>
+              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed, demo ? 'app-demo' : 'app')),
+              ...(!eligibleTimes.length && { tooSoon: true }),
+            });
           }
           checkPhone();
           const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
@@ -431,6 +435,9 @@ export function createApp(filename, accounts, publicUrl = null, {
           const existing = existingResult();
           if (existing) return send(res, 200, existing);
           bookingDay(localDay(pickupAt), currentTime);
+          if (pickupAt < earliestPickup) return send(res, 409, {
+            code: 'PICKUP_TOO_SOON', error: 'Plánovanou jízdu lze objednat nejdříve za 120 minut. Pro dřívější čas použijte běžnou objednávku.',
+          });
           if (start(pickupAt) <= currentTime) {
             throw new HttpError(409, 'Termín už není dostupný.');
           }

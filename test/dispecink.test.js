@@ -418,6 +418,38 @@ test('exact local pickup times are checked and booked without rounding', async (
   assert.deepEqual(bookings.map((row) => [row.busyFrom, row.pickupAt, row.endAt]), [[startAt, pickupAt, endAt]]);
 });
 
+test('online pickups require two hours even if a previously checked slot was available', async (t) => {
+  const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
+  let now = addMinutes(pickupAt, -120);
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const cookie = await login('driver1');
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: {
+    startAt: addMinutes(pickupAt, -90), endAt: addMinutes(pickupAt, 180),
+  } })).status, 201);
+  const phone = '420777111222';
+  const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'] };
+  const call = (action, body) => request(`/api/integration/${action}`, {
+    method: 'POST', authorization: 'Bearer test-secret', body,
+  });
+  const slots = (time) => call('availability', { ...timing, phone, date: localDay(pickupAt), time }).then((res) => res.json());
+  const payload = {
+    ...booking(pickupAt), ...timing, phone, priceCzk: 420, payment: { mode: 'cash' },
+    appRide: { email: null, distanceMeters: 10000, billableMeters: 0, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+  };
+  assert.deepEqual(await slots('14:35'), { time: '14:35', slots: [], tooSoon: true });
+  assert.deepEqual(await slots('14:36'), { time: '14:36', slots: [pickupAt] });
+  assert.equal((await slots()).slots[0], addMinutes(pickupAt, 24));
+  assert.equal((await call('bookings', { ...payload, requestId: 'boundary' })).status, 201);
+  now = new Date(Date.parse(now) + 1).toISOString();
+  const rejected = await call('bookings', { ...payload, requestId: 'too-soon' });
+  assert.equal(rejected.status, 409);
+  assert.equal((await rejected.json()).code, 'PICKUP_TOO_SOON');
+  assert.equal((await call('bookings', { ...payload, requestId: 'boundary' })).status, 200);
+  assert.equal((await request('/api/phone-bookings', { method: 'POST', cookie, body: {
+    ...booking(addMinutes(pickupAt, -60)), startAt: addMinutes(pickupAt, -60), endAt: addMinutes(pickupAt, -30),
+  } })).status, 201);
+});
+
 test('DEMO online payments open to the driver on time and protect paid bookings from cancellation for nonpayment', async (t) => {
   let now = new Date().toISOString();
   const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
@@ -464,7 +496,7 @@ test('DEMO online payments open to the driver on time and protect paid bookings 
   assert.equal(customer.blocked, true);
   assert.equal(customer.reservations.find(({ requestId }) => requestId === 'unpaid').payment.state, 'no-answer');
   assert.equal((await create('blocked', 'cash', 80)).status, 409);
-  assert.ok((await (await integration('availability', { ...base, date: localDay(pickupAt), time: '15:57' })).json()).slots.length);
+  assert.equal((await (await integration('availability', { ...base, date: localDay(pickupAt), time: '15:57' })).json()).tooSoon, true);
   now = addMinutes(pickupAt, 110);
   assert.equal((await mutate('cash', 'lock-cash', { driver: 'driver1', amountCzk: 490 })).status, 200);
   assert.equal((await snapshot()).reservations.find(({ requestId }) => requestId === 'cash').payment.amountCzk, 490);
@@ -476,19 +508,19 @@ test('DEMO online payments open to the driver on time and protect paid bookings 
 
 test('real card holds expire without consuming capacity or turning a late payment into a ride', async (t) => {
   const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
-  let now = addMinutes(pickupAt, -40);
+  let now = addMinutes(pickupAt, -180);
   const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const driver = await login('driver1');
   assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver,
-    body: { startAt: addMinutes(pickupAt, -10), endAt: addMinutes(pickupAt, 110) } })).status, 201);
+    body: { startAt: addMinutes(pickupAt, -10), endAt: addMinutes(pickupAt, 180) } })).status, 201);
   const call = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
   });
   const phone = '420777111222';
   const demo = '999000000001';
   const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'] };
-  const make = (requestId, mode, when = pickupAt, customerPhone = phone) => call('bookings', {
-    ...booking(when), ...timing, phone: customerPhone, requestId, priceCzk: 420,
+  const make = (requestId, mode, when = pickupAt, customerPhone = phone, approachMinutes = timing.approachMinutes) => call('bookings', {
+    ...booking(when), ...timing, approachMinutes, phone: customerPhone, requestId, priceCzk: 420,
     payment: { mode, ...(customerPhone === demo && { demoVersion: 1 }) },
     appRide: { email: null, distanceMeters: 10000, billableMeters: 2000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
   });
@@ -514,10 +546,11 @@ test('real card holds expire without consuming capacity or turning a late paymen
   assert.equal((await list())[0].payment.state, 'late-paid');
   assert.ok(!(await due()).some(({ requestId }) => requestId === 'card-hold'));
 
-  const later = addMinutes(pickupAt, 45);
-  now = addMinutes(later, -14);
-  assert.equal((await make('card-confirmed', 'card-now', later)).status, 201);
-  assert.equal((await list()).find(({ requestId }) => requestId === 'card-confirmed').payment.holdUntil, addMinutes(later, -10));
+  const later = addMinutes(pickupAt, 135);
+  const departure = addMinutes(later, -110);
+  now = addMinutes(later, -121);
+  assert.equal((await make('card-confirmed', 'card-now', later, phone, 110)).status, 201);
+  assert.equal((await list()).find(({ requestId }) => requestId === 'card-confirmed').payment.holdUntil, departure);
   assert.equal((await pay('prepare-card', 'card-confirmed', '102')).status, 200);
   assert.equal((await pay('settle-card', 'card-confirmed', '102')).status, 200);
   now = addMinutes(later, -10);

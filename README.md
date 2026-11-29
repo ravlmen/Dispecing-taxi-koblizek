@@ -34,6 +34,8 @@ Web Taxi Koblížek odkazuje na `app.taxikoblizek.cz`. **Objednat na později** 
 
 Přihlášený zákazník vidí vlastní online rezervace pod **Jízdy → Plánované rezervace**. Telefonické rezervace se zde nezobrazují.
 
+Zákaznická aplikace nabízí a přijímá plánovaná vyzvednutí nejdříve 120 minut od aktuálního času. Dispečink kontroluje limit znovu při potvrzení. Ruční zápis telefonických rezervací tento limit nemá.
+
 V seznamu a denním přehledu rezervací se zobrazuje zdroj objednávky a původní uložená kalkulace. U telefonické objednávky bez kalkulace se zobrazí **Nevypočítána**, nikoli nulová cena.
 
 Sloupec **Platba** rozlišuje skutečné a simulované platby. U skutečné volby **Kartou hned** se termín drží 15 minut, nejdéle do výjezdu; neověřená platba se řidiči nenabízí a po lhůtě se termín uvolní. Pokud ověřená platba dorazí pozdě, původní termín se neobnoví a dispečink zobrazí číslo transakce pro ruční řešení v GP webpay. Potvrzená online rezervace se řidiči ukáže přibližně dvě hodiny před vyzvednutím, nejpozději při plánovaném výjezdu. U nezaplacené odložené karty lze při výjezdu po kontaktování zákazníka zaznamenat hotovost nebo výslovně zrušit rezervaci, pokud zákazník nezvedl telefon.
