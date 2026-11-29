@@ -59,3 +59,37 @@ export function hoursOn(day) {
   }
   return hours;
 }
+
+export function layoutDayBookings(entries, hours) {
+  return layoutDayIntervals(entries, hours, ({ booking }) => ({
+    startAt: booking.endAt ? booking.busyFrom : booking.pickupAt,
+    endAt: booking.endAt,
+  }));
+}
+
+export function layoutDayShifts(shifts, hours) {
+  return layoutDayIntervals(shifts, hours, (shift) => shift);
+}
+
+function layoutDayIntervals(entries, hours, intervalOf) {
+  const dayStart = Date.parse(hours[0].start);
+  const dayEnd = Date.parse(hours.at(-1).end);
+  const length = dayEnd - dayStart;
+  const intervals = entries.flatMap((entry) => {
+    const { startAt, endAt } = intervalOf(entry);
+    const start = Date.parse(startAt);
+    const point = !endAt;
+    const end = point ? start + 1 : Date.parse(endAt);
+    if (start >= dayEnd || end <= dayStart) return [];
+    return [{ entry, point, from: Math.max(start, dayStart), to: Math.min(end, dayEnd) }];
+  }).sort((a, b) => a.from - b.from || b.to - a.to);
+
+  const laneEnds = [];
+  const blocks = intervals.map(({ entry, point, from, to }) => {
+    const available = laneEnds.findIndex((end) => end <= from);
+    const lane = available === -1 ? laneEnds.length : available;
+    laneEnds[lane] = to;
+    return { entry, lane, point, top: (from - dayStart) / length, height: point ? 0 : (to - from) / length };
+  });
+  return { blocks, laneCount: Math.max(1, laneEnds.length) };
+}

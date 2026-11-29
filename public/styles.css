@@ -56,11 +56,14 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 .day-availability fieldset { display: grid; gap: .75rem; min-width: 0; }
 .day-availability fieldset button { justify-self: start; }
 .availability-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .5rem; }
-#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog {
+#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog {
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
 }
-#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#day-booking-dialog { overflow-wrap: anywhere; }
+#day-booking-title { margin-top: 0; }
+#day-booking-dialog form { margin-top: .75rem; }
 .move-booking-action { margin-inline-start: .4rem; }
 button.danger-action { background: #972b31; border-color: #972b31; color: #fff; }
 button.danger-action:hover { background: #772027; }
@@ -171,18 +174,36 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 }
 .owner-day-reservations summary { font-weight: 750; cursor: pointer; scroll-margin-block: 1rem; }
 .day-reservations-content { margin-top: .65rem; }
-.day-hours { display: grid; gap: .4rem; list-style: none; padding: 0 .25rem 0 0; margin: .65rem 0 0; max-height: 34rem; overflow: auto; }
+.day-hours { margin-top: .65rem; max-height: 34rem; overflow: auto; border: 1px solid var(--dispatch-border); border-radius: .5rem; }
 .day-hours:focus-visible { outline: 2px solid #946600; outline-offset: 2px; }
-.day-hour-header, .day-hour-controls { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem .65rem; }
-.day-hour-header { justify-content: space-between; }
-.day-hour-shifts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .25rem; margin-inline-start: auto; }
-.day-hour-shift { padding: .2rem .55rem; border-radius: .4rem; background: #d7f0e2; color: #145942; font-size: .85rem; font-weight: 750; }
+.day-timeline {
+  position: relative; display: grid;
+  width: max(100%, calc(4.5rem + var(--lane-count) * 5rem + var(--shift-lane-count) * 6.75rem));
+  grid-template-columns: 4.5rem repeat(var(--lane-count), minmax(5rem, 2fr)) repeat(var(--shift-lane-count), minmax(6.75rem, 1fr));
+  grid-template-rows: repeat(var(--hour-count), 6rem); background: #fff;
+}
+.day-hour {
+  display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
+  min-height: 0; border-top: 1px solid var(--dispatch-border);
+}
+.day-hour:nth-child(even) { background: var(--dispatch-surface); }
+.day-hour-controls { display: grid; align-content: start; gap: .3rem; padding: .3rem; font-size: .85rem; }
+.day-hour-controls button { padding: .35rem .2rem; }
+.day-booking-block, .day-shift-block {
+  position: absolute; grid-row: 1 / -1; inset-inline: .12rem;
+  display: flex; flex-direction: column; align-items: start; gap: .1rem;
+  padding: 0 .25rem; border: 0; border-radius: .3rem;
+  overflow: hidden; text-align: start; font-size: .8rem;
+}
+.day-shift-block { background: #d7f0e2; color: #145942; box-shadow: inset .2rem 0 #2d825f, inset 0 0 0 1px #5e9d82; }
+.day-booking-block { background: #ffe8a3; color: #442e00; box-shadow: inset .2rem 0 #946600, inset 0 0 0 1px #b58b2b; }
+.day-booking-block[data-source="app-demo"] { background: #eee7fd; color: #432776; box-shadow: inset .2rem 0 #6940a0, inset 0 0 0 1px #6940a0; }
+.day-booking-block:hover { filter: brightness(.94); }
+.day-booking-block:focus-visible { z-index: 1; outline-offset: -2px; }
+.day-booking-block > *, .day-shift-block > * { max-width: 100%; }
+.day-booking-point { min-height: 1rem; border-radius: 0 .3rem .3rem 0; }
 .day-booking-range { font-weight: 700; font-variant-numeric: tabular-nums; }
 .day-hours-navigation { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }
-.day-hours > li > ul { margin-top: .35rem; }
-.day-hours > li small { color: var(--dispatch-muted); }
-.day-hours li.day-hour-pickup { border-inline-start: .25rem solid #946600; background: #fff6d8; }
-.day-hours li.day-hour-continuation { border-inline-start: .25rem solid #9a7d42; background: #faf6ea; }
 .owner-day-reservations ul { display: grid; gap: .5rem; list-style: none; padding: 0; margin: 0; }
 .owner-day-reservations li { padding: .65rem; border: 1px solid var(--dispatch-border); border-radius: .5rem; background: #fff; }
 .owner-day-reservations li p { margin: .25rem 0; }
