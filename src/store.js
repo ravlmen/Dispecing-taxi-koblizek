@@ -56,6 +56,8 @@ export function openStore(filename) {
     if (!columns.some(({ name }) => name === 'source')) db.exec("ALTER TABLE bookings ADD COLUMN source TEXT NOT NULL DEFAULT 'calendar'");
     if (!columns.some(({ name }) => name === 'note')) db.exec("ALTER TABLE bookings ADD COLUMN note TEXT NOT NULL DEFAULT ''");
     if (!columns.some(({ name }) => name === 'app_payload')) db.exec('ALTER TABLE bookings ADD COLUMN app_payload TEXT');
+    if (!columns.some(({ name }) => name === 'payment')) db.exec('ALTER TABLE bookings ADD COLUMN payment TEXT');
+    if (!columns.some(({ name }) => name === 'cancelled_at')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_at TEXT');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
     db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
     db.exec('COMMIT');
@@ -65,9 +67,10 @@ export function openStore(filename) {
     throw error;
   }
 
-  const noOverlap = (driver, start, end) => `NOT EXISTS (
+  const noOverlap = (driver, start, end, source) => `NOT EXISTS (
     SELECT 1 FROM bookings AS b
-    WHERE b.driver = ${driver} AND COALESCE(b.busy_from, b.pickup_at) < ${end} AND b.end_at > ${start}
+    WHERE b.driver = ${driver} AND b.cancelled_at IS NULL AND (b.source <> 'app-demo' OR ${source} = 'app-demo')
+      AND COALESCE(b.busy_from, b.pickup_at) < ${end} AND b.end_at > ${start}
   )`;
   const eligible = `
     SELECT s.driver FROM shifts AS s
@@ -76,7 +79,7 @@ export function openStore(filename) {
       AND (:allowed IS NULL OR s.driver IN (SELECT value FROM json_each(:allowed)))
       AND (:allowed IS NOT NULL OR s.driver IN (SELECT value FROM json_each(:legacy))
            OR EXISTS (SELECT 1 FROM drivers AS d WHERE d.username = s.driver))
-      AND ${noOverlap('s.driver', ':start', ':end')}
+      AND ${noOverlap('s.driver', ':start', ':end', ':source')}
     ORDER BY priority.position IS NULL, priority.position,
       CASE WHEN NOT EXISTS (SELECT 1 FROM driver_priority)
            THEN (SELECT MAX(b.id) FROM bookings AS b WHERE b.driver = s.driver) END,
@@ -85,16 +88,22 @@ export function openStore(filename) {
   `;
   const available = db.prepare(`SELECT EXISTS (${eligible}) AS free`);
   const book = db.prepare(`
-    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload)
+    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload, payment)
     SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver, :end, :start,
-           :price, :requestId, :dropoffAt, :source, :note, :appPayload
+           :price, :requestId, :dropoffAt, :source, :note, :appPayload, :payment
     FROM (${eligible}) WHERE true ON CONFLICT(request_id) DO NOTHING RETURNING id
   `);
-  const previous = db.prepare('SELECT id, pickup_at AS pickupAt FROM bookings WHERE request_id = ?');
+  const previous = db.prepare(`SELECT id, phone, pickup_at AS pickupAt, json_extract(payment, '$.mode') AS paymentMode FROM bookings WHERE request_id = ?`);
+  const activeHold = db.prepare(`SELECT 1 FROM bookings WHERE phone = ? AND cancelled_at IS NULL
+    AND json_extract(payment, '$.state') = 'held' LIMIT 1`);
   const bookingProjection = `
     SELECT id, customer, phone, pickup, destination, pickup_at AS pickupAt,
            created_at AS createdAt, driver, end_at AS endAt, dropoff_at AS dropoffAt,
-           COALESCE(busy_from, pickup_at) AS busyFrom, price_czk AS priceCzk, source, note
+           COALESCE(busy_from, pickup_at) AS busyFrom, price_czk AS priceCzk, source, note,
+           json_extract(payment, '$.mode') AS paymentMode, json_extract(payment, '$.state') AS paymentState,
+           json_extract(payment, '$.amountCzk') AS paymentAmountCzk,
+           json_extract(payment, '$.orderNumber') AS paymentOrderNumber, json_extract(payment, '$.latePayment') AS latePayment,
+           cancelled_at AS cancelledAt
     FROM bookings
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
@@ -102,28 +111,46 @@ export function openStore(filename) {
   const moveBooking = db.prepare(`
     UPDATE bookings AS target SET driver = :driver
     WHERE id = :id AND driver IS :expectedDriver AND driver IS NOT :driver
-      AND end_at IS NOT NULL AND COALESCE(busy_from, pickup_at) > :now
+      AND cancelled_at IS NULL AND end_at IS NOT NULL AND COALESCE(busy_from, pickup_at) > :now
       AND EXISTS (
         SELECT 1 FROM shifts AS s WHERE s.driver = :driver
           AND s.start_at <= COALESCE(target.busy_from, target.pickup_at) AND s.end_at >= target.end_at
       )
-      AND ${noOverlap(':driver', 'COALESCE(target.busy_from, target.pickup_at)', 'target.end_at')}
+      AND ${noOverlap(':driver', 'COALESCE(target.busy_from, target.pickup_at)', 'target.end_at', 'target.source')}
     RETURNING id, driver
   `);
-  const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
+  const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
+  const paymentColumns = `payment, app_payload AS payload, busy_from AS busyFrom, end_at AS endAt, cancelled_at AS cancelledAt`;
   const dueBookings = db.prepare(`
-    SELECT id, request_id AS requestId, app_payload AS payload, customer, phone, pickup, destination,
-           pickup_at AS pickupAt, busy_from AS busyFrom, price_czk AS priceCzk
+    SELECT id, request_id AS requestId, customer, phone, pickup, destination,
+           pickup_at AS pickupAt, price_czk AS priceCzk, ${paymentColumns}
     FROM bookings WHERE driver = ? AND source IN ('app', 'app-demo') AND app_payload IS NOT NULL
-      AND busy_from <= ? AND end_at > ? ORDER BY busy_from, id
+      AND cancelled_at IS NULL
+      AND COALESCE(json_extract(payment, '$.state'), '') <> 'held'
+      AND CASE WHEN payment IS NULL THEN busy_from
+        ELSE min(busy_from, strftime('%Y-%m-%dT%H:%M:%fZ', pickup_at, '-2 hours')) END <= ?
+      AND end_at > ? ORDER BY busy_from, id
   `);
   const customerReservations = db.prepare(`
-    SELECT id, request_id AS requestId, pickup, destination, pickup_at AS pickupAt, price_czk AS priceCzk
-    FROM bookings WHERE phone = ? AND source = 'app-demo' AND request_id IS NOT NULL AND end_at > ?
+    SELECT id, request_id AS requestId, pickup, destination, pickup_at AS pickupAt, price_czk AS priceCzk, ${paymentColumns}
+    FROM bookings WHERE phone = ? AND source IN ('app', 'app-demo') AND request_id IS NOT NULL
+      AND (source = 'app' OR payment IS NULL OR json_extract(payment, '$.demoVersion') = ?)
+      AND (source = 'app' OR end_at > ? OR cancelled_at IS NOT NULL)
     ORDER BY pickup_at, id
   `);
+  const paymentBooking = db.prepare(`SELECT driver, source, price_czk AS priceCzk, pickup_at AS pickupAt, ${paymentColumns}
+    FROM bookings WHERE request_id = ? AND source IN ('app', 'app-demo') AND phone = ?`);
+  const updatePayment = db.prepare('UPDATE bookings SET payment = ?, cancelled_at = ? WHERE request_id = ?');
+  const expireHolds = db.prepare(`UPDATE bookings SET cancelled_at = json_extract(payment, '$.holdUntil'),
+    payment = json_set(payment, '$.state', 'expired', '$.cancelledAt', json_extract(payment, '$.holdUntil'))
+    WHERE cancelled_at IS NULL AND json_extract(payment, '$.state') = 'held' AND json_extract(payment, '$.holdUntil') <= ?`);
+  const demoBlock = db.prepare(`SELECT 1 FROM bookings WHERE phone = ? AND source = 'app-demo' AND cancelled_at IS NOT NULL
+    AND json_extract(payment, '$.demoVersion') = ? LIMIT 1`);
+  const unpack = ({ payload, payment, ...booking }) => ({
+    ...booking, ...JSON.parse(payload), ...(payment && { payment: JSON.parse(payment) }),
+  });
   const calendarBookings = db.prepare(`${bookingProjection}
-    WHERE COALESCE(busy_from, pickup_at) < ?
+    WHERE cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ?
       AND (end_at > ? OR (end_at IS NULL AND pickup_at >= ?))
     ORDER BY pickup_at, id`);
   const shifts = db.prepare(`
@@ -170,7 +197,7 @@ export function openStore(filename) {
   const clearAvailability = db.prepare('DELETE FROM day_availability WHERE driver = ? AND start_at < ? AND end_at > ?');
   const uncoveredBooking = db.prepare(`
     SELECT b.id FROM bookings AS b
-    WHERE b.driver = ? AND COALESCE(b.busy_from, b.pickup_at) < ? AND b.end_at > ?
+    WHERE b.driver = ? AND b.source <> 'app-demo' AND b.cancelled_at IS NULL AND COALESCE(b.busy_from, b.pickup_at) < ? AND b.end_at > ?
       AND NOT EXISTS (
         SELECT 1 FROM shifts AS s WHERE s.driver = b.driver
           AND s.start_at <= COALESCE(b.busy_from, b.pickup_at) AND s.end_at >= b.end_at
@@ -182,7 +209,7 @@ export function openStore(filename) {
     DELETE FROM shifts WHERE id = ? AND driver = ? AND start_at > ?
       AND NOT EXISTS (
         SELECT 1 FROM bookings AS b
-        WHERE b.driver = shifts.driver AND COALESCE(b.busy_from, b.pickup_at) < shifts.end_at AND b.end_at > shifts.start_at
+        WHERE b.driver = shifts.driver AND b.source <> 'app-demo' AND b.cancelled_at IS NULL AND COALESCE(b.busy_from, b.pickup_at) < shifts.end_at AND b.end_at > shifts.start_at
       )
     RETURNING start_at AS startAt, end_at AS endAt
   `);
@@ -205,21 +232,36 @@ export function openStore(filename) {
   }
 
   return {
-    available: (start, end, legacy, allowed = null) => available.get({ start, end, legacy, allowed }).free === 1,
+    expireHolds: (now) => expireHolds.run(now),
+    available: (start, end, legacy, allowed = null, source = 'app') => available.get({ start, end, legacy, allowed, source }).free === 1,
     book: ({ customer, phone, pickup, destination, pickupAt }, start, end, now, legacy, price = null, requestId = null, dropoffAt = null,
-      { allowed = null, source = 'calendar', note = '', appPayload = null } = {}) =>
-      book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload }),
-    dueBookings: (driver, now) => dueBookings.all(driver, now, now).map(({ payload, ...booking }) => ({
-      ...booking, ...JSON.parse(payload),
-    })),
-    customerReservations: (phone, now) => customerReservations.all(phone, now),
+      { allowed = null, source = 'calendar', note = '', appPayload = null, payment = null } = {}) => write(() => {
+      expireHolds.run(now);
+      if (payment?.state === 'held' && activeHold.get(phone)) return null;
+      if (source === 'app-demo' && payment && demoBlock.get(phone, payment.demoVersion)) return null;
+      return book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload, payment: payment ? JSON.stringify(payment) : null });
+    }),
+    dueBookings: (driver, now) => dueBookings.all(driver, now, now).map(unpack),
+    customerReservations: (phone, now, version) => customerReservations.all(phone, version ?? null, now)
+      .map((row) => row.payment ? unpack(row) : {
+        id: row.id, requestId: row.requestId, pickup: row.pickup, destination: row.destination, pickupAt: row.pickupAt, priceCzk: row.priceCzk,
+      }),
+    demoBlock: (phone, version) => Boolean(demoBlock.get(phone, version)),
+    changePayment: (requestId, phone, transition) => write(() => {
+      const current = paymentBooking.get(requestId, phone);
+      if (!current?.payment) return null;
+      const payment = transition(unpack(current));
+      if (!payment) return null;
+      updatePayment.run(JSON.stringify(payment), payment.cancelledAt ?? null, requestId);
+      return payment;
+    }),
     previous: (requestId) => previous.get(requestId),
     bookings: () => bookings.all(),
     moveBooking: (id, driver, expectedDriver, clock) => write(() => {
       const current = bookingById.get(id);
       if (!current) return { status: 'missing' };
       const now = clock();
-      if (!current.endAt || current.busyFrom <= now) return { status: 'closed' };
+      if (current.cancelledAt || !current.endAt || current.busyFrom <= now) return { status: 'closed' };
       if (current.driver !== expectedDriver) return { status: 'changed' };
       if (current.driver === driver) return { status: 'same' };
       const booking = moveBooking.get({ id, driver, expectedDriver, now });

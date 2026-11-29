@@ -122,17 +122,19 @@ function driverList(value) {
   return JSON.stringify(value);
 }
 
-function appRidePayload(value) {
+function appRidePayload(value, demo) {
   const point = (coordinates) => Array.isArray(coordinates) && coordinates.length === 2 &&
     coordinates.every(Number.isFinite) && Math.abs(coordinates[0]) <= 180 && Math.abs(coordinates[1]) <= 90;
-  if (!value || value.email !== null ||
+  if (!value || (value.email !== null && (demo || typeof value.email !== 'string'
+      || value.email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.email))) ||
       !Number.isSafeInteger(value.distanceMeters) || value.distanceMeters < 0 ||
       !point(value.pickupCoordinates) || !point(value.destinationCoordinates)) {
     throw new HttpError(400, 'Neplatné údaje pro převod online rezervace.');
   }
   return JSON.stringify({
-    email: null, distanceMeters: value.distanceMeters,
+    email: value.email, distanceMeters: value.distanceMeters,
     pickupCoordinates: value.pickupCoordinates, destinationCoordinates: value.destinationCoordinates,
+    ...(Number.isSafeInteger(value.billableMeters) && value.billableMeters >= 0 && { billableMeters: value.billableMeters }),
   });
 }
 
@@ -269,6 +271,7 @@ export function createApp(filename, accounts, publicUrl = null, {
       }
       const now = new Date().toISOString();
       const route = `${req.method} ${path}`;
+      if (user && !path.startsWith('/api/integration/')) store.expireHolds(clock());
       if (staff?.matches(req.method, path)) {
         requireRole(user, 'owner');
         const hasBody = Boolean(req.headers['content-type'] || Number(req.headers['content-length']) || req.headers['transfer-encoding']);
@@ -327,6 +330,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           return send(res, 200, { date: day, slots });
         }
         case 'POST /api/integration/due':
+        case 'POST /api/integration/reservation-payment':
         case 'POST /api/integration/customer-reservations':
         case 'POST /api/integration/availability':
         case 'POST /api/integration/bookings': {
@@ -334,9 +338,64 @@ export function createApp(filename, accounts, publicUrl = null, {
             throw new HttpError(403, 'Propojení s rezervační aplikací není povolené.');
           }
           const body = await readJson(req);
+          const currentTime = clock();
+          store.expireHolds(currentTime);
+          const phone = body.phone;
+          const demo = phone === demoPhone;
+          const checkPhone = () => {
+            if (typeof phone !== 'string' || !/^\d{7,15}$/.test(phone)) throw new HttpError(400, 'Neplatný telefon.');
+          };
           if (path.endsWith('/customer-reservations')) {
-            if (body.phone !== demoPhone) throw new HttpError(403, 'Online rezervace jsou zatím dostupné jen v režimu DEMO.');
-            return send(res, 200, { reservations: store.customerReservations(demoPhone, clock()) });
+            checkPhone();
+            return send(res, 200, {
+              reservations: store.customerReservations(phone, currentTime, body.demoVersion),
+              ...(demo && body.demoVersion !== undefined && { blocked: store.demoBlock(phone, body.demoVersion) }),
+            });
+          }
+          if (path.endsWith('/reservation-payment')) {
+            checkPhone();
+            const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
+            const result = store.changePayment(requestId, phone, ({ payment, busyFrom, driver, endAt, cancelledAt, priceCzk, pickupAt }) => {
+              const now = currentTime;
+              const amountValid = Number.isSafeInteger(body.amountCzk) && body.amountCzk >= 0;
+              const orderValid = typeof body.orderNumber === 'string' && /^\d{1,15}$/.test(body.orderNumber);
+              if (!demo && body.action === 'prepare-card' && orderValid && amountValid && body.amountCzk > 0
+                  && !cancelledAt && now < busyFrom && ['held', 'unpaid'].includes(payment.state)) {
+                if (payment.orderNumber) return payment.orderNumber === body.orderNumber ? payment : null;
+                const early = payment.mode === 'card-now' || now < addMinutes(pickupAt, -120);
+                if (early !== body.early || (early && body.amountCzk !== priceCzk)) return null;
+                return { ...payment, orderNumber: body.orderNumber, checkoutAmountCzk: body.amountCzk, early };
+              }
+              if (!demo && body.action === 'settle-card' && orderValid && payment.orderNumber === body.orderNumber
+                  && body.amountCzk === payment.checkoutAmountCzk) {
+                if (['paid', 'late-paid'].includes(payment.state)) return payment;
+                if (!cancelledAt && now < busyFrom && ['held', 'unpaid'].includes(payment.state)) {
+                  return { ...payment, state: 'paid', amountCzk: body.amountCzk };
+                }
+                return { ...payment, state: payment.state === 'expired' ? 'late-paid' : payment.state,
+                  latePayment: true, ...(cancelledAt && { cancelledAt }) };
+              }
+              if (cancelledAt || now >= endAt || payment.demoVersion !== body.demoVersion) return null;
+              if (body.action === 'lock-cash' && driver === body.driver && now >= busyFrom && payment.state === 'cash'
+                  && Number.isSafeInteger(body.amountCzk) && body.amountCzk >= 0) {
+                return payment.amountCzk === undefined ? { ...payment, amountCzk: body.amountCzk } : payment;
+              }
+              if (payment.state !== 'unpaid') return null;
+              if (demo && body.action === 'pay' && now < busyFrom && payment.demoVersion === body.demoVersion
+                  && Number.isSafeInteger(body.amountCzk) && body.amountCzk >= 0) {
+                return { ...payment, state: 'paid', amountCzk: body.amountCzk, early: Boolean(body.early) };
+              }
+              if (driver === body.driver && payment.demoVersion === body.demoVersion
+                  && now >= busyFrom && payment.mode === 'card-later') {
+                if (body.action === 'cash-agreed' && Number.isSafeInteger(body.amountCzk) && body.amountCzk >= 0) {
+                  return { ...payment, state: 'cash-agreed', amountCzk: body.amountCzk };
+                }
+                if (body.action === 'no-answer') return { ...payment, state: 'no-answer', cancelledAt: now };
+              }
+              return null;
+            });
+            if (!result) throw new HttpError(409, 'Platbu nebo rezervaci už nelze změnit. Obnovte přehled.');
+            return send(res, 200, { payment: result });
           }
           if (path.endsWith('/due')) {
             return send(res, 200, { bookings: store.dueBookings(text(body.driver, 'Řidič', 48), clock()) });
@@ -345,7 +404,6 @@ export function createApp(filename, accounts, publicUrl = null, {
           const approach = routeMinutes(body.approachMinutes, 0);
           const ride = routeMinutes(body.rideMinutes, 1);
           const returnMinutes = routeMinutes(body.returnMinutes, 0);
-          const currentTime = new Date().toISOString();
           const start = (at) => addMinutes(at, -approach);
           const end = (at) => addMinutes(at, ride + returnMinutes);
           if (path.endsWith('/availability')) {
@@ -357,16 +415,17 @@ export function createApp(filename, accounts, publicUrl = null, {
             const candidates = time === undefined ? slotsOn(date) : pragueInstants(`${date}T${time}`);
             if (!candidates.length) throw new HttpError(422, 'Tento čas kvůli změně času v daný den neexistuje.');
             return send(res, 200, { time, slots: candidates.filter((at) =>
-              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed)) });
+              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed, demo ? 'app-demo' : 'app')) });
           }
-          if (body.phone !== demoPhone) throw new HttpError(403, 'Online rezervace jsou zatím dostupné jen v režimu DEMO.');
+          checkPhone();
           const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
           const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
           if (!pickupAt.endsWith(':00.000Z')) throw new HttpError(400, 'Zadejte čas vyzvednutí na celé minuty.');
           const existingResult = () => {
             const previous = store.previous(requestId);
             if (!previous) return null;
-            if (previous.pickupAt !== pickupAt) throw new HttpError(409, 'Pro tuto nabídku už byla vytvořena jiná rezervace.');
+            if (previous.pickupAt !== pickupAt || previous.phone !== phone
+                || previous.paymentMode !== (body.payment?.mode ?? null)) throw new HttpError(409, 'Pro tuto nabídku už byla vytvořena jiná rezervace.');
             return { id: previous.id };
           };
           const existing = existingResult();
@@ -376,13 +435,25 @@ export function createApp(filename, accounts, publicUrl = null, {
             throw new HttpError(409, 'Termín už není dostupný.');
           }
           if (!Number.isSafeInteger(body.priceCzk) || body.priceCzk < 0) throw new HttpError(400, 'Neplatná cena.');
+          let payment = null;
+          if (body.payment !== undefined || !demo) {
+            const { mode, demoVersion } = body.payment ?? {};
+            if (!['card-now', 'card-later', 'cash'].includes(mode) || (demo ? !Number.isSafeInteger(demoVersion) : demoVersion !== undefined)
+                || !Number.isSafeInteger(body.appRide?.billableMeters) || body.appRide.billableMeters < 0) {
+              throw new HttpError(400, 'Neplatné údaje plánované platby.');
+            }
+            if (demo && store.demoBlock(phone, demoVersion)) throw new HttpError(409, 'Testovací účet je zablokován.');
+            payment = { mode, demoVersion, state: mode === 'card-now' ? (demo ? 'paid' : 'held') : mode === 'cash' ? 'cash' : 'unpaid',
+              ...(mode === 'card-now' && (demo ? { amountCzk: body.priceCzk, early: true } :
+                { holdUntil: [addMinutes(currentTime, 15), start(pickupAt)].sort()[0] })) };
+          }
           const data = {
-            pickupAt, customer: text(body.customer, 'Jméno', 100), phone: demoPhone,
+            pickupAt, customer: text(body.customer, 'Jméno', 100), phone,
             pickup: text(body.pickup, 'Místo vyzvednutí', 200), destination: text(body.destination, 'Cíl', 200),
           };
           const result = store.book(data, start(pickupAt), end(pickupAt), currentTime, legacyDrivers,
             body.priceCzk, requestId, addMinutes(pickupAt, ride),
-            { allowed, source: 'app-demo', appPayload: appRidePayload(body.appRide) });
+            { allowed, source: demo ? 'app-demo' : 'app', appPayload: appRidePayload(body.appRide, demo), payment });
           if (result) return send(res, 201, result);
           const retry = existingResult();
           if (retry) return send(res, 200, retry);
@@ -529,7 +600,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           return send(res, 200, {
             date: day,
             drivers: [...drivers.values()].map((driver) => ({
-              ...driver, free: freeIntervals(driver.shifts, driver.bookings, start, end),
+              ...driver, free: freeIntervals(driver.shifts, driver.bookings.filter(({ source }) => source !== 'app-demo'), start, end),
             })),
             unassigned,
           });

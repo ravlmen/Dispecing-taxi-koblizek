@@ -51,6 +51,12 @@ button.secondary { background: #edf3fa; border-color: #9badbf; }
 #driver-priority-list li { margin-block: .45rem; }
 .priority-controls { display: inline-flex; flex-wrap: wrap; gap: .35rem; }
 .table-wrap { overflow-x: auto; }
+.booking-source {
+  display: inline-block; padding: .2rem .55rem; border-radius: .5rem;
+  background: #e9edf2; color: #233750; font-weight: 750;
+}
+.booking-source[data-source="app"], .booking-source[data-source="app-demo"] { background: #dceeff; color: #124873; }
+.booking-source[data-source="phone"] { background: #fff0cc; color: #634000; }
 .calendar-controls { justify-content: flex-start; align-items: flex-end; gap: 1rem; }
 .shift-calendar-toolbar, .shift-calendar-controls, .shift-calendar-legend {
   display: flex; flex-wrap: wrap; align-items: center; gap: .4rem;

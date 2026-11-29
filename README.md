@@ -30,9 +30,13 @@ V části **Řidiči → Můj kalendář** vyberte den. Pro každý den samostat
 
 ## Propojení s webem a aplikací
 
-Web Taxi Koblížek už odkazuje na `app.taxikoblizek.cz`. Tlačítko **Objednat na později** zatím uvidí jen přihlášený zákazník v majitelem povoleném režimu DEMO. Server aplikace spočítá cenu a časy přes Mapy.com a požádá dispečink o dostupné termíny a přidělení řidiče. Rezervace je označena **DEMO** a skutečně blokuje směnu od odjezdu na přistavení až po návrat z místa vysazení na stejnou základnu. Návrat se do testovací ceny nezapočítává. Po vypnutí režimu DEMO testovací zápis v kalendáři zůstává, ale aplikace jej řidiči v době vypnutí nenabídne.
+Web Taxi Koblížek odkazuje na `app.taxikoblizek.cz`. **Objednat na později** je pro přihlášené zákazníky. Skutečná rezervace blokuje termín od odjezdu na přistavení po návrat na základnu; návrat se do ceny nepočítá. Zkušební zápisy se zobrazují s označením **DEMO – nevyjíždět**, ale skutečným zákazníkům ani telefonickým objednávkám neberou kapacitu.
 
-Přihlášený zákazník v režimu DEMO vidí potvrzené online rezervace v aplikaci pod **Jízdy → Plánované rezervace**. Dispečink poskytuje aplikaci jen potřebné údaje do konce rezervovaného bloku prostřednictvím chráněného rozhraní; telefonické rezervace se nezobrazují.
+Přihlášený zákazník vidí vlastní online rezervace pod **Jízdy → Plánované rezervace**. Telefonické rezervace se zde nezobrazují.
+
+V seznamu a denním přehledu rezervací se zobrazuje zdroj objednávky a původní uložená kalkulace. U telefonické objednávky bez kalkulace se zobrazí **Nevypočítána**, nikoli nulová cena.
+
+Sloupec **Platba** rozlišuje skutečné a simulované platby. U skutečné volby **Kartou hned** se termín drží 15 minut, nejdéle do výjezdu; neověřená platba se řidiči nenabízí a po lhůtě se termín uvolní. Pokud ověřená platba dorazí pozdě, původní termín se neobnoví a dispečink zobrazí číslo transakce pro ruční řešení v GP webpay. Potvrzená online rezervace se řidiči ukáže přibližně dvě hodiny před vyzvednutím, nejpozději při plánovaném výjezdu. U nezaplacené odložené karty lze při výjezdu po kontaktování zákazníka zaznamenat hotovost nebo výslovně zrušit rezervaci, pokud zákazník nezvedl telefon.
 
 1. Nasaďte nejdřív dispečink. Na jeho službě i na službě `taxi-app` nastavte totožný tajný `TAXI_BOOKING_KEY`, vygenerovaný příkazem `node -p "require('node:crypto').randomBytes(32).toString('base64url')"`.
 2. Na službě `taxi-app` nastavte `TAXI_BOOKING_URL=https://dispecing-taxi-koblizek.onrender.com` a nasaďte aplikaci. Klíč nepatří do adresy URL, do klientského kódu ani do Gitu.

@@ -395,7 +395,7 @@ test('exact local pickup times are checked and booked without rounding', async (
   const [pickupAt] = pragueInstants(`${date}T14:36`);
   const startAt = addMinutes(pickupAt, -10);
   const endAt = addMinutes(pickupAt, 25);
-  const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'] };
+  const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'], phone: '999000000001' };
   const integrated = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
   });
@@ -416,6 +416,113 @@ test('exact local pickup times are checked and booked without rounding', async (
   assert.equal((await integrated('bookings', { ...payload, requestId: 'conflict' })).status, 409);
   const { bookings } = await (await request(`/api/driver-calendar?date=${date}`, { cookie })).json();
   assert.deepEqual(bookings.map((row) => [row.busyFrom, row.pickupAt, row.endAt]), [[startAt, pickupAt, endAt]]);
+});
+
+test('DEMO online payments open to the driver on time and protect paid bookings from cancellation for nonpayment', async (t) => {
+  let now = new Date().toISOString();
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const cookie = await login('driver1');
+  const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
+  const busyFrom = addMinutes(pickupAt, -10);
+  const endAt = addMinutes(pickupAt, 200);
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt: busyFrom, endAt } })).status, 201);
+  const integration = (action, body) => request(`/api/integration/${action}`, {
+    method: 'POST', authorization: 'Bearer test-secret', body,
+  });
+  const phone = '999000000001';
+  const demoVersion = 4;
+  const base = {
+    ...booking(pickupAt), phone, priceCzk: 420, approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'],
+    appRide: { email: null, distanceMeters: 10000, billableMeters: 2000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+  };
+  const create = (requestId, mode, minute) => integration('bookings', {
+    ...base, requestId, pickupAt: addMinutes(pickupAt, minute), payment: { mode, demoVersion },
+  });
+  const mutate = (requestId, action, fields = {}) => integration('reservation-payment', { requestId, action, phone, demoVersion, ...fields });
+  const due = async () => (await (await integration('due', { driver: 'driver1' })).json()).bookings;
+  const snapshot = async () => (await (await integration('customer-reservations', { phone, demoVersion })).json());
+  for (const [id, mode, offset] of [['deferred', 'card-later', 0], ['prepaid', 'card-now', 40], ['unpaid', 'card-later', 80],
+    ['cash', 'cash', 120], ['fallback', 'card-later', 160]]) {
+    assert.equal((await create(id, mode, offset)).status, 201);
+  }
+  assert.equal((await snapshot()).reservations.find(({ requestId }) => requestId === 'prepaid').payment.amountCzk, 420);
+  now = addMinutes(pickupAt, -121);
+  assert.deepEqual(await due(), []);
+  now = addMinutes(pickupAt, -120);
+  assert.deepEqual((await due()).map(({ requestId }) => requestId), ['deferred']);
+  assert.equal((await mutate('deferred', 'cash-agreed', { driver: 'driver1', amountCzk: 480 })).status, 409);
+  assert.equal((await mutate('deferred', 'pay', { amountCzk: 480, early: false })).status, 200);
+  assert.equal((await mutate('deferred', 'pay', { amountCzk: 490 })).status, 409);
+  now = busyFrom;
+  assert.equal((await mutate('deferred', 'no-answer', { driver: 'driver1' })).status, 409);
+  now = addMinutes(pickupAt, 70);
+  assert.equal((await mutate('unpaid', 'pay', { amountCzk: 480 })).status, 409);
+  assert.equal((await mutate('unpaid', 'no-answer', { driver: 'driver2' })).status, 409);
+  assert.equal((await mutate('unpaid', 'no-answer', { driver: 'driver1' })).status, 200);
+  assert.ok(!(await due()).some(({ requestId }) => requestId === 'unpaid'));
+  const customer = await snapshot();
+  assert.equal(customer.blocked, true);
+  assert.equal(customer.reservations.find(({ requestId }) => requestId === 'unpaid').payment.state, 'no-answer');
+  assert.equal((await create('blocked', 'cash', 80)).status, 409);
+  assert.ok((await (await integration('availability', { ...base, date: localDay(pickupAt), time: '15:57' })).json()).slots.length);
+  now = addMinutes(pickupAt, 110);
+  assert.equal((await mutate('cash', 'lock-cash', { driver: 'driver1', amountCzk: 490 })).status, 200);
+  assert.equal((await snapshot()).reservations.find(({ requestId }) => requestId === 'cash').payment.amountCzk, 490);
+  now = addMinutes(pickupAt, 150);
+  assert.equal((await mutate('fallback', 'cash-agreed', { driver: 'driver1', amountCzk: 510 })).status, 200);
+  assert.equal((await snapshot()).reservations.find(({ requestId }) => requestId === 'fallback').payment.state, 'cash-agreed');
+  assert.equal((await mutate('fallback', 'no-answer', { driver: 'driver1' })).status, 409);
+});
+
+test('real card holds expire without consuming capacity or turning a late payment into a ride', async (t) => {
+  const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
+  let now = addMinutes(pickupAt, -40);
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const driver = await login('driver1');
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver,
+    body: { startAt: addMinutes(pickupAt, -10), endAt: addMinutes(pickupAt, 110) } })).status, 201);
+  const call = (action, body) => request(`/api/integration/${action}`, {
+    method: 'POST', authorization: 'Bearer test-secret', body,
+  });
+  const phone = '420777111222';
+  const demo = '999000000001';
+  const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'] };
+  const make = (requestId, mode, when = pickupAt, customerPhone = phone) => call('bookings', {
+    ...booking(when), ...timing, phone: customerPhone, requestId, priceCzk: 420,
+    payment: { mode, ...(customerPhone === demo && { demoVersion: 1 }) },
+    appRide: { email: null, distanceMeters: 10000, billableMeters: 2000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+  });
+  const pay = (action, requestId, orderNumber, amountCzk = 420, early = true) => call('reservation-payment', {
+    action, requestId, phone, orderNumber, amountCzk, early,
+  });
+  const list = async () => (await (await call('customer-reservations', { phone })).json()).reservations;
+  const due = async () => (await (await call('due', { driver: 'driver1' })).json()).bookings;
+  const slots = async () => (await (await call('availability', { ...timing, phone, date: localDay(pickupAt), time: '14:36' })).json()).slots;
+
+  assert.equal((await make('demo-overlap', 'cash', pickupAt, demo)).status, 201);
+  assert.deepEqual(await slots(), [pickupAt]);
+  assert.equal((await make('card-hold', 'card-now')).status, 201);
+  assert.equal((await list())[0].payment.holdUntil, addMinutes(now, 15));
+  assert.equal((await pay('prepare-card', 'card-hold', '101')).status, 200);
+  assert.equal((await pay('settle-card', 'card-hold', '101', 421)).status, 409);
+  assert.deepEqual(await slots(), []);
+  assert.ok(!(await due()).some(({ requestId }) => requestId === 'card-hold'));
+  now = addMinutes(now, 15);
+  assert.deepEqual(await slots(), [pickupAt]);
+  assert.equal((await make('same-time-cash', 'cash', pickupAt, '420777222333')).status, 201);
+  assert.equal((await pay('settle-card', 'card-hold', '101')).status, 200);
+  assert.equal((await list())[0].payment.state, 'late-paid');
+  assert.ok(!(await due()).some(({ requestId }) => requestId === 'card-hold'));
+
+  const later = addMinutes(pickupAt, 45);
+  now = addMinutes(later, -14);
+  assert.equal((await make('card-confirmed', 'card-now', later)).status, 201);
+  assert.equal((await list()).find(({ requestId }) => requestId === 'card-confirmed').payment.holdUntil, addMinutes(later, -10));
+  assert.equal((await pay('prepare-card', 'card-confirmed', '102')).status, 200);
+  assert.equal((await pay('settle-card', 'card-confirmed', '102')).status, 200);
+  now = addMinutes(later, -10);
+  assert.equal((await pay('settle-card', 'card-confirmed', '102')).status, 200);
+  assert.equal((await due()).find(({ requestId }) => requestId === 'card-confirmed').payment.amountCzk, 420);
 });
 
 test('saved owner priority persists and assigns the first driver who can cover the entire reservation', async (t) => {
@@ -457,7 +564,7 @@ test('saved owner priority persists and assigns the first driver who can cover t
     const submit = (action, body) => request(`/api/integration/${action}`, {
       method: 'POST', authorization: 'Bearer test-secret', body,
     });
-    const availability = () => submit('availability', { ...timing, date: localDay(pickupAt), time: '14:00' }).then((res) => res.json());
+    const availability = () => submit('availability', { ...timing, phone: '999000000001', date: localDay(pickupAt), time: '14:00' }).then((res) => res.json());
     const payload = {
       ...booking(pickupAt), ...timing, phone: '999000000001', priceCzk: 420,
       appRide: { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
@@ -570,7 +677,7 @@ test('integrated reservations block the driver from departure through return to 
   const startAt = addMinutes(pickupAt, -15);
   const endAt = addMinutes(pickupAt, 115);
   const drivers = ['driver1'];
-  const times = { approachMinutes: 15, rideMinutes: 65, returnMinutes: 20, drivers };
+  const times = { approachMinutes: 15, rideMinutes: 65, returnMinutes: 20, drivers, phone: '420777111222' };
   const integrated = (action, body, authorization = `Bearer ${integrationKey}`) =>
     request(`/api/integration/${action}`, { method: 'POST', body, authorization });
   assert.equal((await integrated('availability', { date, ...times }, 'Bearer wrong')).status, 403);
@@ -580,10 +687,9 @@ test('integrated reservations block the driver from departure through return to 
   assert.equal(shift.status, 201);
   const readSlots = async () => (await (await integrated('availability', { date, ...times })).json()).slots;
   assert.deepEqual(await readSlots(), [pickupAt, addMinutes(pickupAt, 30)]);
-  const appRide = { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] };
-  const payload = { ...booking(pickupAt), ...times, appRide, requestId: 'test-quote', priceCzk: 420 };
-  assert.equal((await integrated('bookings', payload)).status, 403);
-  payload.phone = '999000000001';
+  const appRide = { email: null, distanceMeters: 1000, billableMeters: 0, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] };
+  const payload = { ...booking(pickupAt), ...times, appRide, requestId: 'test-quote', priceCzk: 420, payment: { mode: 'cash' } };
+  assert.equal((await integrated('bookings', { ...payload, payment: undefined })).status, 400);
   const booked = await integrated('bookings', payload);
   assert.equal(booked.status, 201);
   const retry = await integrated('bookings', payload);
@@ -592,11 +698,11 @@ test('integrated reservations block the driver from departure through return to 
   assert.deepEqual(await retry.json(), savedBooking);
   const customerList = () => integrated('customer-reservations', { phone: payload.phone });
   assert.equal((await integrated('customer-reservations', { phone: payload.phone }, 'Bearer wrong')).status, 403);
-  assert.equal((await integrated('customer-reservations', { phone: '777111222' })).status, 403);
-  assert.deepEqual(await (await customerList()).json(), { reservations: [{
-    id: savedBooking.id, requestId: payload.requestId, pickup: payload.pickup,
-    destination: payload.destination, pickupAt, priceCzk: 420,
-  }] });
+  assert.deepEqual(await (await integrated('customer-reservations', { phone: '420777222333' })).json(), { reservations: [] });
+  const customerRows = (await (await customerList()).json()).reservations;
+  assert.equal(customerRows[0].requestId, payload.requestId);
+  assert.equal(customerRows[0].priceCzk, 420);
+  assert.equal(customerRows[0].payment.state, 'cash');
   assert.deepEqual(await readSlots(), []);
   const nextRide = { ...payload, requestId: 'during-return', pickupAt: addMinutes(pickupAt, 90), rideMinutes: 10, returnMinutes: 0 };
   const shortRideSlots = await integrated('availability', { date, approachMinutes: 15, rideMinutes: 10, returnMinutes: 0, drivers });
@@ -614,16 +720,16 @@ test('integrated reservations block the driver from departure through return to 
   const overview = await (await request(`/api/owner-calendar?date=${date}`, { cookie: owner })).json();
   const assigned = overview.drivers.find(({ username }) => username === 'driver1');
   assert.equal(assigned.bookings.length, 2);
-  assert.equal(assigned.bookings[0].source, 'app-demo');
+  assert.equal(assigned.bookings[0].source, 'app');
   assert.equal(assigned.bookings[0].phone, payload.phone);
   assert.deepEqual(assigned.free, [{ startAt: addMinutes(pickupAt, 100), endAt }]);
   assert.deepEqual(overview.drivers.find(({ username }) => username === 'driver2').shifts, []);
   const due = async (driver) => (await (await integrated('due', { driver })).json()).bookings;
-  now = addMinutes(startAt, -1);
+  now = addMinutes(pickupAt, -121);
   assert.deepEqual(await due('driver1'), []);
   now = startAt;
   assert.deepEqual((await due('driver1')).map(({ requestId, phone, email }) => ({ requestId, phone, email })),
-    [{ requestId: 'test-quote', phone: payload.phone, email: null }]);
+    [{ requestId: 'test-quote', phone: payload.phone, email: null }, { requestId: 'after-return', phone: payload.phone, email: null }]);
   assert.deepEqual(await due('driver2'), []);
   now = endAt;
   assert.deepEqual(await due('driver1'), []);

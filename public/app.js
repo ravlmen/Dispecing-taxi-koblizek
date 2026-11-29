@@ -67,11 +67,42 @@ function availabilityDescription(availability, shifts) {
 
 function bookingDescription(booking) {
   return `#${booking.id} · Vyzvednutí ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination} · ${booking.customer}, ${booking.phone}`
-    + (booking.source === 'phone' ? ` · Telefon / taxametr · Obsazení ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${booking.note ? ` · ${booking.note}` : ''}` : '')
-    + (booking.source === 'app' ? ' · Online z aplikace' : '')
-    + (booking.source === 'app-demo' ? ' · DEMO z aplikace · Nevyjíždět' : '')
-    + (booking.priceCzk === null ? '' : ` · Odjezd na přistavení ${formatAt(booking.busyFrom)} · ${booking.priceCzk} Kč`)
+    + (booking.source === 'phone' ? ` · Obsazení ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${booking.note ? ` · ${booking.note}` : ''}` : '')
+    + (booking.dropoffAt ? ` · Odjezd na přistavení ${formatAt(booking.busyFrom)}` : '')
     + (booking.dropoffAt ? ` · Odhad vysazení ${formatAt(booking.dropoffAt)} · Odhad návratu na základnu ${formatAt(booking.endAt)}` : '');
+}
+
+function bookingSourceBadge(source) {
+  const badge = document.createElement('span');
+  badge.className = 'booking-source';
+  badge.dataset.source = source;
+  badge.textContent = source === 'app-demo' ? 'Aplikace · DEMO – nevyjíždět'
+    : source === 'app' ? 'Aplikace'
+      : source === 'phone' ? 'Telefon · taxametr' : 'Rezervační kalendář';
+  return badge;
+}
+
+function originalBookingPrice({ priceCzk }) {
+  return priceCzk === null ? 'Nevypočítána' : `${priceCzk.toLocaleString('cs-CZ')} Kč`;
+}
+
+function bookingPaymentDescription({ source, paymentMode, paymentState, paymentAmountCzk, paymentOrderNumber, latePayment }) {
+  if (!paymentMode) return '—';
+  const mode = { 'card-now': 'Kartou hned', 'card-later': 'Kartou později', cash: 'Hotově' }[paymentMode];
+  const state = { paid: source === 'app-demo' ? 'Zaplaceno (DEMO)' : 'Zaplaceno', unpaid: 'Nezaplaceno', cash: 'Platba při jízdě',
+    held: 'Termín podržen – čeká na platbu', expired: 'Termín uvolněn – bez platby', 'late-paid': 'Pozdní platba',
+    'cash-agreed': 'Domluvena hotovost', 'no-answer': 'Zrušeno – zákazník nezvedl telefon' }[paymentState];
+  return `${mode} · ${state}${paymentAmountCzk == null ? '' : ` · ${paymentAmountCzk.toLocaleString('cs-CZ')} Kč`}`
+    + (latePayment ? ` · Pozdní platbu ověřte v GP webpay (č. ${paymentOrderNumber})` : '');
+}
+
+function bookingItem(booking) {
+  const item = listItem('');
+  const price = document.createElement('strong');
+  price.textContent = `Původní kalkulace: ${originalBookingPrice(booking)}`;
+  item.append(bookingSourceBadge(booking.source), ' ', price, ' · ', bookingDescription(booking));
+  if (booking.paymentMode) item.append(' · ', bookingPaymentDescription(booking));
+  return item;
 }
 
 function calendarList(section, title, items, empty) {
@@ -343,7 +374,7 @@ async function loadShifts() {
     item.textContent = 'V tento den nemáte žádnou směnu.';
     byId('shift-list').append(item);
   }
-  byId('driver-jobs').replaceChildren(...bookings.map((booking) => listItem(bookingDescription(booking))));
+  byId('driver-jobs').replaceChildren(...bookings.map(bookingItem));
   if (!bookings.length) byId('driver-jobs').append(listItem('V tento den nemáte žádnou přidělenou jízdu.'));
 }
 
@@ -465,13 +496,12 @@ async function loadBookings() {
     byId('booking-list').replaceChildren(...bookings.map((booking) => {
       const row = document.createElement('tr');
       for (const value of [
-        booking.id, dateFormat.format(new Date(booking.pickupAt)), booking.driverName ?? 'Nepřiděleno',
-        booking.source === 'app-demo' ? `DEMO · ${booking.customer}` : booking.customer,
-        booking.phone, booking.pickup, booking.destination, booking.priceCzk === null ? '—' : `${booking.priceCzk} Kč`,
+        booking.id, bookingSourceBadge(booking.source), dateFormat.format(new Date(booking.pickupAt)), booking.driverName ?? 'Nepřiděleno',
+        booking.customer, booking.phone, booking.pickup, booking.destination, originalBookingPrice(booking), bookingPaymentDescription(booking),
         booking.dropoffAt ? dateFormat.format(new Date(booking.endAt)) : '—',
       ]) {
         const cell = row.insertCell();
-        cell.textContent = value;
+        cell.append(value instanceof HTMLElement ? value : String(value));
       }
       const action = row.insertCell();
       const button = moveBookingButton(booking);
@@ -525,7 +555,7 @@ let moveTarget = null;
 let movePending = false;
 
 function moveBookingButton(booking) {
-  if (!booking.endAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
+  if (booking.cancelledAt || !booking.endAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
   const button = document.createElement('button');
   button.type = 'button';
   button.className = 'secondary move-booking-action';
@@ -536,7 +566,7 @@ function moveBookingButton(booking) {
 }
 
 function ownerBookingItem(booking) {
-  const item = listItem(bookingDescription(booking));
+  const item = bookingItem(booking);
   const action = moveBookingButton(booking);
   if (action) item.append(action);
   return item;
