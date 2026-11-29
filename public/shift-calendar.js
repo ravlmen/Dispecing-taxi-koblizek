@@ -21,6 +21,54 @@ function button(text, label = text) {
   return node;
 }
 
+function bindPeriodDrag(grid, move) {
+  const intentDistance = 12;
+  const swipeDistance = 48;
+  let drag;
+  let suppressClick = false;
+
+  function updateDirection(event) {
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.axis && Math.max(Math.abs(dx), Math.abs(dy)) >= intentDistance) {
+      drag.axis = Math.abs(dx) > Math.abs(dy) * 1.3 ? 'horizontal' : 'other';
+    }
+    return dx;
+  }
+
+  grid.addEventListener('pointerdown', (event) => {
+    if (!event.isPrimary || event.button !== 0) return;
+    suppressClick = false;
+    drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+  });
+  grid.addEventListener('pointermove', (event) => {
+    if (drag?.id !== event.pointerId) return;
+    updateDirection(event);
+    if (drag.axis === 'horizontal' && !grid.hasPointerCapture(event.pointerId)) {
+      grid.setPointerCapture(event.pointerId);
+    }
+  });
+  grid.addEventListener('pointerup', (event) => {
+    if (drag?.id !== event.pointerId) return;
+    const dx = updateDirection(event);
+    const navigate = drag.axis === 'horizontal' && Math.abs(dx) >= swipeDistance;
+    suppressClick = Boolean(drag.axis);
+    drag = null;
+    if (navigate) move(dx < 0 ? 1 : -1);
+  });
+  for (const type of ['pointercancel', 'pointerleave', 'lostpointercapture']) {
+    grid.addEventListener(type, (event) => {
+      if (type === 'lostpointercapture' && event.target !== grid) return;
+      if (drag?.id === event.pointerId) drag = null;
+    });
+  }
+  grid.addEventListener('click', (event) => {
+    if (!suppressClick || !event.detail) return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, { capture: true });
+}
+
 export function createShiftCalendar(root, {
   input, load, selectedDriver = () => '', onDrivers, onError, dayDetails,
   showBookings = () => Boolean(dayDetails), onEditDay,
@@ -74,6 +122,7 @@ export function createShiftCalendar(root, {
   previous.addEventListener('click', () => move(-1));
   next.addEventListener('click', () => move(1));
   todayButton.addEventListener('click', () => choose(localDay(Date.now())));
+  bindPeriodDrag(grid, move);
   navigation.append(previous, todayButton, next);
   toolbar.append(views, navigation);
   root.append(toolbar, title, legend, status, grid);
