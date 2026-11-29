@@ -177,10 +177,14 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .day-hours { margin-top: .65rem; max-height: 34rem; overflow: auto; border: 1px solid var(--dispatch-border); border-radius: .5rem; }
 .day-hours:focus-visible { outline: 2px solid #946600; outline-offset: 2px; }
 .day-timeline {
+  --shift-lane-width: 2.5rem;
   position: relative; display: grid;
-  width: max(100%, calc(4.5rem + var(--lane-count) * 5rem + var(--shift-lane-count) * 6.75rem));
-  grid-template-columns: 4.5rem repeat(var(--lane-count), minmax(5rem, 2fr)) repeat(var(--shift-lane-count), minmax(6.75rem, 1fr));
+  width: max(100%, calc(4.5rem + var(--lane-count) * 5rem + var(--shift-lane-count) * var(--shift-lane-width)));
+  grid-template-columns: 4.5rem repeat(var(--lane-count), minmax(5rem, 1fr)) repeat(var(--shift-lane-count), var(--shift-lane-width));
   grid-template-rows: repeat(var(--hour-count), 6rem); background: #fff;
+}
+@media (max-width: 42rem) {
+  .day-timeline { --shift-lane-width: 2rem; }
 }
 .day-hour {
   display: grid; grid-column: 1 / -1; grid-template-columns: subgrid;
@@ -198,9 +202,9 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .day-shift-block { background: #d7f0e2; color: #145942; box-shadow: inset .2rem 0 #2d825f, inset 0 0 0 1px #5e9d82; }
 .day-booking-block { background: #ffe8a3; color: #442e00; box-shadow: inset .2rem 0 #946600, inset 0 0 0 1px #b58b2b; }
 .day-booking-block[data-source="app-demo"] { background: #eee7fd; color: #432776; box-shadow: inset .2rem 0 #6940a0, inset 0 0 0 1px #6940a0; }
-.day-booking-block:hover { filter: brightness(.94); }
-.day-booking-block:focus-visible { z-index: 1; outline-offset: -2px; }
-.day-booking-block > *, .day-shift-block > * { max-width: 100%; }
+.day-booking-block:hover, .day-shift-block:hover { filter: brightness(.94); }
+.day-booking-block:focus-visible, .day-shift-block:focus-visible { z-index: 1; outline-offset: -2px; }
+.day-booking-block > * { max-width: 100%; }
 .day-booking-point { min-height: 1rem; border-radius: 0 .3rem .3rem 0; }
 .day-booking-range { font-weight: 700; font-variant-numeric: tabular-nums; }
 .day-hours-navigation { display: flex; flex-wrap: wrap; gap: .5rem; margin-block: .5rem; }

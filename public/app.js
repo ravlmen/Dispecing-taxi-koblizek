@@ -230,7 +230,7 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
   const count = entries.filter(({ booking }) => localDay(booking.pickupAt) === day).length;
   title.textContent = `Rezervace na ${date} · ${count}`;
   const note = document.createElement('p');
-  note.textContent = 'Kliknutím na rezervaci otevřete podrobnosti. Zelené bloky vpravo ukazují, od kdy do kdy je řidič ve směně, ne zda má volno.';
+  note.textContent = 'Kliknutím na rezervaci nebo zelený pruh směny otevřete podrobnosti. Zelená označuje směnu, ne volný termín.';
   const dayInput = owner ? ownerDay : driverDay;
   const navigation = document.createElement('div');
   navigation.className = 'day-hours-navigation';
@@ -302,16 +302,27 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
     timeline.append(block);
   }
   for (const { entry: { startAt, endAt, name }, lane, top, height } of shiftLayout.blocks) {
-    const { range, carry } = dayTimelineRange(startAt, endAt, day, dayStart, dayEnd);
-    const block = document.createElement('div');
+    const { carry } = dayTimelineRange(startAt, endAt, day, dayStart, dayEnd);
+    const range = `${calendarTime(startAt, day)}–${calendarTime(endAt, day)}`;
+    const label = `${owner ? `${name} · ` : ''}Ve směně ${range}`;
+    const block = calendarAction('', () => {
+      byId('day-booking-title').textContent = owner ? `Směna · ${name}` : 'Směna';
+      const times = document.createElement('p');
+      times.className = 'day-booking-range';
+      times.textContent = range;
+      const details = byId('day-booking-details');
+      details.replaceChildren(times);
+      if (carry) {
+        const continuation = document.createElement('p');
+        continuation.textContent = carry;
+        details.append(continuation);
+      }
+      dayBookingDialog.showModal();
+    });
     block.className = 'day-shift-block';
-    const label = owner ? name : 'Ve směně';
-    block.title = `${owner ? `${name} · ` : ''}Ve směně ${range}${carry ? ` · ${carry}` : ''}`;
-    const times = document.createElement('strong');
-    times.textContent = range;
-    const driver = document.createElement('span');
-    driver.textContent = label;
-    block.append(times, driver);
+    block.title = `${label}${carry ? ` · ${carry}` : ''}`;
+    block.setAttribute('aria-label', block.title);
+    block.setAttribute('aria-haspopup', 'dialog');
     positionDayBlock(block, laneCount + lane + 2, top, height);
     timeline.append(block);
   }
