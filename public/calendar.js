@@ -12,6 +12,20 @@ export const localDay = (value) => localMinute(value).slice(0, 10);
 export const addMinutes = (at, minutes) => new Date(Date.parse(at) + minutes * 60000).toISOString();
 export const stepMinutes = 30;
 export const bookingDays = 90;
+export const maxShiftCopyDays = 31;
+
+export function availabilityFromShifts(shifts, start, end) {
+  if (shifts.some(({ startAt, endAt }) => startAt <= start && endAt >= end)) {
+    return { mode: 'all-day', ranges: [] };
+  }
+  return {
+    mode: 'available',
+    ranges: shifts.map(({ startAt, endAt }) => ({
+      from: startAt <= start ? '00:00' : localMinute(startAt).slice(-5),
+      to: endAt >= end ? '00:00' : localMinute(endAt).slice(-5),
+    })),
+  };
+}
 
 export function shiftDay(day, offset = 1) {
   return addMinutes(`${day}T00:00:00.000Z`, offset * 1440).slice(0, 10);

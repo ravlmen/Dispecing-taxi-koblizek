@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addMinutes, bookingDays, localDay, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopyDays, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { openStore } from './store.js';
 import { createStaffClient } from './staff.js';
 
@@ -676,6 +676,42 @@ export function createApp(filename, accounts, publicUrl = null, {
             throw new HttpError(409, 'Dostupnost nebyla změněna: musí pokrývat celý čas již přidělených rezervací.');
           }
           return send(res, 204);
+        }
+        case 'POST /api/driver-calendar/copy': {
+          requireRole(user, 'driver');
+          const { sourceDate, dates } = await readJson(req);
+          const source = dayBounds(sourceDate);
+          if (!Array.isArray(dates) || !dates.length || dates.length > maxShiftCopyDays) {
+            throw new HttpError(400, `Vyberte 1 až ${maxShiftCopyDays} cílových dnů.`);
+          }
+          const today = localDay(clock());
+          const targets = [...new Set(dates.map(dateOnly))].sort().map(dayBounds);
+          if (targets.some(({ day }) => day <= source.day || day <= today)) {
+            throw new HttpError(400, 'Cílové dny musí být v budoucnosti a po zdrojovém dni.');
+          }
+          const driver = user.username;
+          const shifts = store.dayShifts(driver, source.start, source.end);
+          const saved = store.dayAvailability(source.day).get(driver);
+          if (!saved && !shifts.length) throw new HttpError(400, 'Ve zdrojovém dni není uložená dostupnost ani směna.');
+          const pattern = saved ?? availabilityFromShifts(shifts, source.start, source.end);
+          const copied = [];
+          const skipped = [];
+          for (const target of targets) {
+            let intervals;
+            try {
+              intervals = dayAvailability(target, pattern.mode, pattern.ranges);
+            } catch (error) {
+              if (!(error instanceof HttpError) || error.status !== 400) throw error;
+              skipped.push({ date: target.day, reason: error.message });
+              continue;
+            }
+            const result = store.replaceDayShifts(driver, target, target.start, intervals, pattern, { onlyIfEmpty: true });
+            if (result === true) copied.push(target.day);
+            else skipped.push({ date: target.day, reason: result === 'occupied'
+              ? 'Den už má naplánovanou směnu nebo dostupnost.'
+              : 'Dostupnost by nepokryla přidělenou rezervaci.' });
+          }
+          return send(res, 200, { copied, skipped });
         }
         case 'POST /api/shifts': {
           requireRole(user, 'driver');

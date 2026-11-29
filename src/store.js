@@ -319,9 +319,11 @@ export function openStore(filename) {
       if (shift) clearAvailability.run(driver, end, start);
       return shift;
     }),
-    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }) {
+    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }, { onlyIfEmpty = false } = {}) {
       return write(() => {
         const existing = touchingShifts.all(driver, end, start);
+        if (onlyIfEmpty && (existing.some(({ startAt, endAt }) => startAt < end && endAt > start)
+          || savedAvailability.all(day).some((entry) => entry.driver === driver))) return 'occupied';
         const next = [...intervals];
         for (const shift of existing) {
           if (shift.startAt < start) next.push({ startAt: shift.startAt, endAt: start });

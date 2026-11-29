@@ -291,6 +291,47 @@ test('day availability replaces multiple shifts, a full day, or the complement o
   assert.deepEqual(await calendar(), []);
 });
 
+test('copying shift days preserves local times, skips configured days and is driver scoped', async (t) => {
+  const { request, login } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
+  const cookie = await login('driver1');
+  const other = await login('driver2');
+  const owner = await login('owner');
+  const sourceDate = '2027-03-26';
+  const save = (date, mode, ranges = []) => request('/api/driver-calendar', {
+    method: 'PUT', cookie, body: { date, mode, ranges },
+  });
+  const copy = (dates, auth = cookie) => request('/api/driver-calendar/copy', {
+    method: 'POST', cookie: auth, body: { sourceDate, dates },
+  });
+  const calendar = async (date, auth = cookie) =>
+    (await request(`/api/driver-calendar?date=${date}`, { cookie: auth })).json();
+  const ranges = [{ from: '02:30', to: '04:00' }, { from: '12:00', to: '16:00' }];
+  assert.equal((await save(sourceDate, 'available', ranges)).status, 204);
+  assert.equal((await save('2027-03-27', 'off')).status, 204);
+  assert.equal((await save('2027-03-30', 'all-day')).status, 204);
+  assert.equal((await copy(['2027-03-29'], owner)).status, 403);
+  assert.equal((await copy(['2027-03-29'], other)).status, 400);
+  assert.equal((await copy([sourceDate, '2027-03-29'])).status, 400);
+  assert.equal((await calendar('2027-03-29')).availability, null);
+
+  const response = await copy(['2027-03-29', '2027-03-30', '2027-03-28', '2027-03-27', '2027-03-29', '2027-03-31']);
+  assert.equal(response.status, 200);
+  const { copied, skipped } = await response.json();
+  assert.deepEqual(copied, ['2027-03-29', '2027-03-31']);
+  assert.deepEqual(skipped.map(({ date }) => date), ['2027-03-27', '2027-03-28', '2027-03-30']);
+  assert.match(skipped[1].reason, /změně času/);
+  const result = await calendar('2027-03-29');
+  assert.deepEqual(result.availability, { mode: 'available', ranges });
+  assert.deepEqual(result.shifts.map(({ startAt, endAt }) => [startAt, endAt]), [
+    ['2027-03-29T00:30:00.000Z', '2027-03-29T02:00:00.000Z'],
+    ['2027-03-29T10:00:00.000Z', '2027-03-29T14:00:00.000Z'],
+  ]);
+  assert.deepEqual(result.bookings, []);
+  assert.equal((await calendar('2027-03-27')).availability.mode, 'off');
+  assert.equal((await calendar('2027-03-30')).availability.mode, 'all-day');
+  assert.equal((await calendar('2027-03-29', other)).availability, null);
+});
+
 test('replacing one day preserves neighboring days and rolls back if any reservation loses coverage', async (t) => {
   const { request, login } = await listen(t);
   const cookie = await login('driver1');

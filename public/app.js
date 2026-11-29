@@ -1,4 +1,4 @@
-import { addMinutes, bookingDays, dateFormat, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, pragueInstants, shiftDay } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
 
 const byId = (id) => document.getElementById(id);
@@ -23,6 +23,12 @@ const closeDayAvailability = byId('close-day-availability');
 let availabilityEditorVersion = 0;
 const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
+const showCopyShifts = byId('show-copy-shifts');
+const copyShiftsForm = byId('copy-shifts');
+const copyFrom = copyShiftsForm.elements.namedItem('from');
+const copyTo = copyShiftsForm.elements.namedItem('to');
+const copyDateFormat = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'full', timeZone: 'Europe/Prague' });
+const copyDateLabel = (day) => copyDateFormat.format(new Date(`${day}T12:00:00Z`));
 const ownerDay = byId('owner-day');
 const ownerDriver = byId('owner-driver');
 const ownerDayReservations = byId('owner-day-reservations');
@@ -682,16 +688,10 @@ function loadDayAvailability(day, shifts, availability) {
   dayAvailabilityRows.replaceChildren();
   const dayStart = pragueInstants(`${day}T00:00`)[0];
   const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
-  const allDay = shifts.some(({ startAt, endAt }) => startAt <= dayStart && endAt >= dayEnd);
-  dayAvailabilityMode.value = availability?.mode ?? (allDay ? 'all-day' : 'available');
-  if (availability) {
-    for (const { from, to } of availability.ranges) appendAvailabilityRange(from, to);
-  } else if (!allDay) {
-    for (const { startAt, endAt } of shifts) {
-      appendAvailabilityRange(startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5),
-        endAt >= dayEnd ? '00:00' : localMinute(endAt).slice(-5));
-    }
-  }
+  const { mode, ranges } = availability ?? availabilityFromShifts(shifts, dayStart, dayEnd);
+  dayAvailabilityMode.value = mode;
+  for (const { from, to } of ranges) appendAvailabilityRange(from, to);
+  showCopyShifts.hidden = !availability && !shifts.length;
   updateDayAvailability();
   dayAvailabilityForm.hidden = false;
 }
@@ -700,6 +700,10 @@ async function openDayAvailability(day) {
   const request = ++availabilityEditorVersion;
   const version = accountVersion;
   dayAvailabilityDialog.dataset.day = day;
+  showCopyShifts.hidden = true;
+  showCopyShifts.setAttribute('aria-expanded', 'false');
+  copyShiftsForm.hidden = true;
+  message('copy-shift-status');
   byId('day-availability-title').textContent = `Směny · ${day.split('-').reverse().join('. ')}`;
   dayAvailabilityForm.hidden = true;
   message('day-availability-status', 'Načítám dostupnost…');
@@ -719,6 +723,39 @@ async function openDayAvailability(day) {
 closeDayAvailability.addEventListener('click', () => dayAvailabilityDialog.close());
 dayAvailabilityDialog.addEventListener('cancel', (event) => {
   if (closeDayAvailability.disabled) event.preventDefault();
+});
+
+function updateCopyDates() {
+  const list = byId('copy-shift-dates');
+  const previous = new Map([...list.querySelectorAll('input')].map(({ value, checked }) => [value, checked]));
+  list.replaceChildren();
+  copyTo.min = copyFrom.value || copyFrom.min;
+  copyTo.max = copyFrom.validity.valid && copyFrom.value ? shiftDay(copyFrom.value, maxShiftCopyDays - 1) : '';
+  message('copy-shift-status');
+  if (!copyFrom.validity.valid || !copyTo.validity.valid) return;
+  for (let day = copyFrom.value; day <= copyTo.value; day = shiftDay(day)) {
+    const label = document.createElement('label');
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.name = 'dates';
+    input.value = day;
+    input.checked = previous.get(day) ?? true;
+    label.append(input, copyDateLabel(day));
+    list.append(label);
+  }
+}
+
+for (const input of [copyFrom, copyTo]) input.addEventListener('change', updateCopyDates);
+showCopyShifts.addEventListener('click', () => {
+  copyShiftsForm.hidden = !copyShiftsForm.hidden;
+  showCopyShifts.setAttribute('aria-expanded', String(!copyShiftsForm.hidden));
+  if (copyShiftsForm.hidden) return;
+  copyFrom.min = shiftDay(dayAvailabilityDialog.dataset.day);
+  copyFrom.value = copyFrom.min;
+  copyTo.value = shiftDay(copyFrom.value, 6);
+  byId('copy-shift-dates').replaceChildren();
+  updateCopyDates();
+  copyFrom.focus();
 });
 
 function listItem(text) {
@@ -1051,6 +1088,8 @@ bindForm('day-availability', async () => {
   const version = accountVersion;
   closeDayAvailability.disabled = true;
   message('day-availability-status', 'Ukládám dostupnost…');
+  showCopyShifts.disabled = true;
+  copyShiftsForm.querySelector('button').disabled = true;
   try {
     await api('driver-calendar', 'PUT', { date, mode, ranges });
   } catch (error) {
@@ -1058,14 +1097,43 @@ bindForm('day-availability', async () => {
     return;
   } finally {
     closeDayAvailability.disabled = false;
+    showCopyShifts.disabled = false;
+    copyShiftsForm.querySelector('button').disabled = false;
   }
   if (version !== accountVersion) return;
   dayAvailabilityDialog.close();
   try {
     await loadShifts();
-    if (version === accountVersion && driverDay.value === date) message('shift-status', 'Dostupnost dne byla uložena.');
+    if (version === accountVersion && driverDay.value === date) message('shift-status', 'Dostupnost dne byla uložena. Den můžete znovu otevřít a zkopírovat.');
   } catch (error) {
     accountError('shift-status', error, version);
+  }
+});
+
+bindForm('copy-shifts', async (form) => {
+  const sourceDate = dayAvailabilityDialog.dataset.day;
+  const dates = new FormData(form).getAll('dates');
+  if (!dates.length) {
+    message('copy-shift-status', 'Zaškrtněte alespoň jeden cílový den.', true);
+    return;
+  }
+  const version = accountVersion;
+  const controls = [closeDayAvailability, showCopyShifts, dayAvailabilityForm.querySelector('[type="submit"]'),
+    ...form.querySelectorAll('input')];
+  for (const control of controls) control.disabled = true;
+  message('copy-shift-status', 'Kopíruji směny…');
+  try {
+    const { copied, skipped } = await api('driver-calendar/copy', 'POST', { sourceDate, dates });
+    if (version !== accountVersion) return;
+    message('copy-shift-status', [
+      copied.length ? `Zkopírováno: ${copied.length} z ${dates.length} dnů.` : 'Žádný den nebyl zkopírován.',
+      ...skipped.map(({ date, reason }) => `${copyDateLabel(date)}: ${reason}`),
+    ].join('\n'), !copied.length);
+    if (copied.length) await driverShiftOverview.refresh();
+  } catch (error) {
+    accountError('copy-shift-status', error, version);
+  } finally {
+    for (const control of controls) control.disabled = false;
   }
 });
 

@@ -118,7 +118,23 @@
             <p>Pro konec dne zadejte v poli „Do“ čas 00:00.</p>
           </fieldset>
           <p>Uložením nahradíte dostupnost vybraného dne. U dnešního dne se mění jen zbývající čas.</p>
-          <div class="actions"><button type="submit">Uložit dostupnost dne</button></div>
+          <div class="actions">
+            <button type="submit">Uložit dostupnost dne</button>
+            <button type="button" class="secondary" id="show-copy-shifts" aria-controls="copy-shifts" aria-expanded="false" hidden>Kopírovat směny do dalších dnů</button>
+          </div>
+        </form>
+        <form id="copy-shifts" class="day-availability" hidden>
+          <p>Kopíruje se uložená dostupnost tohoto dne, ne neuložené změny. Dny s vlastní dostupností nebo směnou se nepřepíšou.</p>
+          <div class="availability-row">
+            <label>První cílový den <input type="date" name="from" required></label>
+            <label>Poslední cílový den <input type="date" name="to" required></label>
+          </div>
+          <fieldset>
+            <legend>Do kterých dnů kopírovat</legend>
+            <div id="copy-shift-dates"></div>
+          </fieldset>
+          <button type="submit">Zkopírovat do vybraných dnů</button>
+          <p class="message" id="copy-shift-status" role="status"></p>
         </form>
         </dialog>
         <details>

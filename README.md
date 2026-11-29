@@ -32,6 +32,8 @@ V kalendáři majitele má každý den s rezervací žluté zvýraznění a odzn
 
 Řidič má nahoře dvě volby: **Přehled jízd v kalendáři** otevře časový rozpis a telefonické objednávky, **Zadávání směn** zobrazí vlastní směny a po kliknutí na dnešní nebo budoucí den otevře úpravu dostupnosti. Vybrané datum při přepnutí zůstává stejné.
 
+V editoru uloženého dne lze zvolit **Kopírovat směny do dalších dnů**, zadat období až 31 dnů a odškrtnout dny, které se nemají měnit. Kopírují se uložené místní časy nebo režim dostupnosti, nikoli rezervace. Cíle s existující dostupností či směnou se přeskočí a zobrazí se důvod.
+
 Denní rozpis vede od 00:00 do 24:00. Pokud obsazení pokračuje přes půlnoc, rezervace se zobrazí v obou dnech; odznak přesto počítá jen vyzvednutí. Mezi dny lze přejít přímo v rozpisu. Při změně času má den 23 nebo 25 skutečných hodin.
 
 Každá rezervace i směna je v rozpisu jeden souvislý blok od začátku do konce, zarovnaný na minutu. Směny jsou vpravo jako úzké zelené pruhy; zelená neznamená volno. Kliknutím nebo klepnutím na pruh se zobrazí přesný čas směny a v pohledu majitele také jméno řidiče. Souběžné směny i souběžné rezervace se zobrazují vedle sebe. Přesahy přes půlnoc navazují v dalším dni. Kliknutím na rezervaci se zobrazí čas vyzvednutí, odhad samotné jízdy, pokud je známý, a celý interval obsazení řidiče.
