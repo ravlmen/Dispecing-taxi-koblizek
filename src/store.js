@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { localDay } from '../public/calendar.js';
 
 export function openStore(filename) {
   const db = new DatabaseSync(filename);
@@ -58,6 +59,7 @@ export function openStore(filename) {
     if (!columns.some(({ name }) => name === 'app_payload')) db.exec('ALTER TABLE bookings ADD COLUMN app_payload TEXT');
     if (!columns.some(({ name }) => name === 'payment')) db.exec('ALTER TABLE bookings ADD COLUMN payment TEXT');
     if (!columns.some(({ name }) => name === 'cancelled_at')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_at TEXT');
+    if (!columns.some(({ name }) => name === 'cancelled_by_owner')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_by_owner INTEGER NOT NULL DEFAULT 0');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
     db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
     db.exec('COMMIT');
@@ -103,11 +105,13 @@ export function openStore(filename) {
            json_extract(payment, '$.mode') AS paymentMode, json_extract(payment, '$.state') AS paymentState,
            json_extract(payment, '$.amountCzk') AS paymentAmountCzk,
            json_extract(payment, '$.orderNumber') AS paymentOrderNumber, json_extract(payment, '$.latePayment') AS latePayment,
-           cancelled_at AS cancelledAt
+           cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner
     FROM bookings
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
   const bookingById = db.prepare(`${bookingProjection} WHERE id = ?`);
+  const cancelBooking = db.prepare(`UPDATE bookings SET cancelled_at = :now, cancelled_by_owner = 1
+    WHERE id = :id AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) > :now`);
   const moveBooking = db.prepare(`
     UPDATE bookings AS target SET driver = :driver
     WHERE id = :id AND driver IS :expectedDriver AND driver IS NOT :driver
@@ -120,7 +124,8 @@ export function openStore(filename) {
     RETURNING id, driver
   `);
   const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
-  const paymentColumns = `payment, app_payload AS payload, busy_from AS busyFrom, end_at AS endAt, cancelled_at AS cancelledAt`;
+  const paymentColumns = `payment, app_payload AS payload, busy_from AS busyFrom, end_at AS endAt,
+    cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner`;
   const dueBookings = db.prepare(`
     SELECT id, request_id AS requestId, customer, phone, pickup, destination,
            pickup_at AS pickupAt, price_czk AS priceCzk, ${paymentColumns}
@@ -145,6 +150,7 @@ export function openStore(filename) {
     payment = json_set(payment, '$.state', 'expired', '$.cancelledAt', json_extract(payment, '$.holdUntil'))
     WHERE cancelled_at IS NULL AND json_extract(payment, '$.state') = 'held' AND json_extract(payment, '$.holdUntil') <= ?`);
   const demoBlock = db.prepare(`SELECT 1 FROM bookings WHERE phone = ? AND source = 'app-demo' AND cancelled_at IS NOT NULL
+    AND cancelled_by_owner = 0
     AND json_extract(payment, '$.demoVersion') = ? LIMIT 1`);
   const unpack = ({ payload, payment, ...booking }) => ({
     ...booking, ...JSON.parse(payload), ...(payment && { payment: JSON.parse(payment) }),
@@ -153,6 +159,9 @@ export function openStore(filename) {
     WHERE cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ?
       AND (end_at > ? OR (end_at IS NULL AND pickup_at >= ?))
     ORDER BY pickup_at, id`);
+  const overviewBookingPickups = db.prepare(`
+    SELECT pickup_at AS pickupAt FROM bookings
+    WHERE cancelled_at IS NULL AND pickup_at >= ? AND pickup_at < ?`);
   const shifts = db.prepare(`
     SELECT id, start_at AS startAt, end_at AS endAt
     FROM shifts WHERE driver = ? ORDER BY start_at, id
@@ -257,6 +266,12 @@ export function openStore(filename) {
     }),
     previous: (requestId) => previous.get(requestId),
     bookings: () => bookings.all(),
+    cancelBooking: (id, clock) => write(() => {
+      const current = bookingById.get(id);
+      if (!current) return 'missing';
+      if (current.cancelledByOwner) return 'cancelled';
+      return cancelBooking.run({ id, now: clock() }).changes ? 'cancelled' : 'closed';
+    }),
     moveBooking: (id, driver, expectedDriver, clock) => write(() => {
       const current = bookingById.get(id);
       if (!current) return { status: 'missing' };
@@ -270,10 +285,20 @@ export function openStore(filename) {
     driverBookings: (username, start, end) => driverBookings.all(username, end, start),
     calendarBookings: (start, end) => calendarBookings.all(end, start, start),
     calendarShifts: (start, end) => calendarShifts.all(end, start),
-    calendarOverview: (from, to, start, end, driver) => ({
-      shifts: overviewShifts.all(end, start, driver, driver),
-      daysOff: overviewDaysOff.all(from, to, driver, driver),
-    }),
+    calendarOverview(from, to, start, end, driver) {
+      const overview = {
+        shifts: overviewShifts.all(end, start, driver, driver),
+        daysOff: overviewDaysOff.all(from, to, driver, driver),
+      };
+      if (driver === null) {
+        overview.bookingDays = {};
+        for (const { pickupAt } of overviewBookingPickups.iterate(start, end)) {
+          const day = localDay(pickupAt);
+          overview.bookingDays[day] = (overview.bookingDays[day] ?? 0) + 1;
+        }
+      }
+      return overview;
+    },
     driver: (username) => driver.get(username),
     drivers: () => drivers.all(),
     priorityOrder: () => priorityOrder.all().map(({ username }) => username),

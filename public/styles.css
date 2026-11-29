@@ -56,12 +56,14 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 .day-availability fieldset { display: grid; gap: .75rem; min-width: 0; }
 .day-availability fieldset button { justify-self: start; }
 .availability-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .5rem; }
-#day-availability-dialog, #move-booking-dialog {
+#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog {
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
 }
-#day-availability-dialog::backdrop, #move-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
 .move-booking-action { margin-inline-start: .4rem; }
+button.danger-action { background: #972b31; border-color: #972b31; color: #fff; }
+button.danger-action:hover { background: #772027; }
 #driver #day-availability-title { margin: 0; }
 .availability-row label { flex: 1 1 6rem; }
 label { display: grid; gap: .3rem; font-weight: 650; }
@@ -137,6 +139,12 @@ button.shift-calendar-date::after { content: ''; position: absolute; inset: 0; b
 .shift-calendar-cell:hover { border-color: #2879c9; }
 .shift-calendar-month .shift-calendar-cell { min-height: 5rem; }
 .shift-calendar-selected { border-color: #946600; box-shadow: inset 0 0 0 1px #946600; }
+.shift-calendar-has-bookings { background: #fff6d8; border-color: #ba8c24; }
+.shift-calendar-bookings {
+  display: inline-block; padding: .15rem .45rem; border-radius: .4rem;
+  background: #f9d56a; color: #382600; font-weight: 750; font-size: .82rem;
+}
+.shift-calendar-bookings-count { display: table; margin: .15rem auto 0; max-width: 100%; overflow-wrap: anywhere; }
 button.shift-calendar-date { width: 100%; padding: .2rem; background: transparent; border-color: transparent; overflow-wrap: anywhere; }
 button.shift-calendar-date:hover, button.shift-calendar-date[aria-pressed="true"] { background: #ffebaa; }
 button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
@@ -150,11 +158,22 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   .shift-calendar-week { grid-template-columns: 1fr; }
   .shift-calendar-month .shift-calendar-cell { padding: .13rem; min-height: 3rem; }
   .shift-calendar-month .shift-chip { padding: .12rem .16rem; font-size: .69rem; }
+  .shift-calendar-month .shift-calendar-bookings-count { padding-inline: .2rem; }
 }
 .calendar-driver { border: 1px solid #d6e0e9; border-radius: .65rem; padding: 1rem; margin-block: .75rem; overflow-wrap: anywhere; }
 #owner .calendar-driver h3 { margin-top: 0; }
 .calendar-driver h4 { margin: .85rem 0 .25rem; }
 .calendar-driver ul { margin-block: 0; padding-inline-start: 1.25rem; }
+.owner-day-reservations {
+  padding: .8rem 1rem; margin-block: .75rem; border: 1px solid #ba8c24;
+  border-radius: .65rem; background: #fff6d8; overflow-wrap: anywhere;
+}
+.owner-day-reservations summary { font-weight: 750; cursor: pointer; scroll-margin-block: 1rem; }
+#owner-day-reservations-content { margin-top: .65rem; }
+.owner-day-reservations ul { display: grid; gap: .5rem; list-style: none; padding: 0; margin: 0; }
+.owner-day-reservations li { padding: .65rem; border: 1px solid var(--dispatch-border); border-radius: .5rem; background: #fff; }
+.owner-day-reservations li p { margin: .25rem 0; }
+.owner-day-reservations li button { margin-block: .25rem; }
 #owner-calendar { margin-bottom: 1.5rem; }
 table { border-collapse: collapse; width: 100%; min-width: 39rem; }
 th, td { padding: .65rem; text-align: left; vertical-align: top; border-bottom: 1px solid #d6e0e9; overflow-wrap: anywhere; }

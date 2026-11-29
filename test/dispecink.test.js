@@ -336,6 +336,44 @@ test('editing today preserves elapsed shifts and rejects edits to a past day', a
   assert.equal(shift.endAt, cutoff);
 });
 
+test('only the owner can cancel an upcoming reservation and free its calendar slot', async (t) => {
+  const date = tomorrow();
+  const [pickupAt] = pragueInstants(`${date}T15:00`);
+  const startAt = addMinutes(pickupAt, -15);
+  const endAt = addMinutes(pickupAt, 45);
+  let now = addMinutes(startAt, -120);
+  const { request, login } = await listen(t, ':memory:', null, { clock: () => now });
+  const owner = await login('owner');
+  const driver = await login('driver1');
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  const book = () => request('/api/phone-bookings', {
+    method: 'POST', cookie: driver, body: { ...booking(pickupAt), startAt, endAt },
+  });
+  const created = await book();
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const cancel = (cookie, idToCancel = id) => request('/api/cancel-booking', {
+    method: 'POST', cookie, body: { id: idToCancel },
+  });
+  const counts = async () => (await (await request(`/api/owner-calendar-overview?from=${date}&to=${shiftDay(date)}`, { cookie: owner })).json()).bookingDays;
+  assert.equal((await cancel()).status, 401);
+  assert.equal((await cancel(driver)).status, 403);
+  assert.deepEqual(await counts(), { [date]: 1 });
+  assert.equal((await book()).status, 409);
+  assert.equal((await cancel(owner)).status, 200);
+  assert.equal((await cancel(owner)).status, 200);
+  assert.deepEqual(await counts(), {});
+  const day = await (await request(`/api/driver-calendar?date=${date}`, { cookie: driver })).json();
+  assert.deepEqual(day.bookings, []);
+  const [saved] = await (await request('/api/bookings', { cookie: owner })).json();
+  assert.equal(saved.cancelledByOwner, 1);
+  assert.equal(saved.cancelledAt, now);
+  const replacement = await book();
+  assert.equal(replacement.status, 201);
+  now = startAt;
+  assert.equal((await cancel(owner, (await replacement.json()).id)).status, 409);
+});
+
 test('calendar periods use actual month lengths and weeks begin on Monday', () => {
   assert.deepEqual(calendarPeriod('2028-02-29', 'month'), { start: '2028-02-01', end: '2028-03-01' });
   assert.deepEqual(calendarPeriod('2027-12-31', 'month'), { start: '2027-12-01', end: '2028-01-01' });
@@ -368,10 +406,12 @@ test('visual calendar returns only authorized shifts and explicit days off withi
   assert.deepEqual(own.shifts, [{ driver: 'driver1', startAt, endAt }]);
   assert.deepEqual(own.daysOff, []);
   assert.deepEqual(own.drivers, [{ username: 'driver1', name: 'Driver 1' }]);
+  assert.equal(own.bookingDays, undefined);
   const all = await (await overview('owner', owner)).json();
   assert.deepEqual(all.shifts, own.shifts);
   assert.deepEqual(all.daysOff, [{ driver: 'driver2', day: shiftDay(from) }]);
   assert.equal(all.drivers.length, 2);
+  assert.deepEqual(all.bookingDays, {});
 });
 
 test('daily choices remain separate by driver and date, survive reopening, and appear for the owner', async (t) => {
@@ -706,6 +746,9 @@ test('only the owner can move a reservation before departure without changing it
   const movedPhone = (await list()).find((row) => row.id === phoneId);
   assert.equal(movedPhone.source, 'phone');
   assert.equal(movedPhone.note, 'Taxametr');
+  const date = localDay(pickupAt);
+  const overviewPath = `/api/owner-calendar-overview?from=${shiftDay(date, -1)}&to=${shiftDay(date)}`;
+  assert.deepEqual((await (await request(overviewPath, { cookie: owner })).json()).bookingDays, { [date]: 3 });
 
   // The earlier one-minute overlap remains; verify a different available driver by moving that blocker first.
   const blocker = (await list()).find((row) => row.pickupAt === blockerStart);
@@ -783,6 +826,8 @@ test('integrated reservations block the driver from departure through return to 
   assert.deepEqual([reservation.busyFrom, reservation.pickupAt, reservation.dropoffAt, reservation.endAt, reservation.priceCzk],
     [startAt, pickupAt, addMinutes(pickupAt, 65), addMinutes(pickupAt, 85), 420]);
   const owner = await login('owner');
+  const visual = await request(`/api/owner-calendar-overview?from=${date}&to=${shiftDay(date)}`, { cookie: owner });
+  assert.deepEqual((await visual.json()).bookingDays, { [date]: 2 });
   const overview = await (await request(`/api/owner-calendar?date=${date}`, { cookie: owner })).json();
   const assigned = overview.drivers.find(({ username }) => username === 'driver1');
   assert.equal(assigned.bookings.length, 2);

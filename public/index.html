@@ -139,8 +139,13 @@
             <label>Den přehledu <input type="date" id="owner-day"></label>
             <label>Filtrovat podle řidiče <select id="owner-driver"><option value="">Všichni řidiči</option></select></label>
           </div>
-          <section id="owner-shift-overview" aria-label="Vizuální přehled směn řidičů"></section>
+          <section id="owner-shift-overview" aria-label="Vizuální přehled směn a rezervací"></section>
           <p class="message" id="owner-calendar-status" role="status"></p>
+          <p class="message" id="cancel-booking-result" role="status"></p>
+          <details id="owner-day-reservations" class="owner-day-reservations">
+            <summary id="owner-day-reservations-title">Rezervace vybraného dne</summary>
+            <div id="owner-day-reservations-content" aria-live="polite"></div>
+          </details>
           <div id="owner-calendar"></div>
         </section>
         <details class="owner-workspace-card" id="owner-phone">
@@ -192,6 +197,16 @@
             </div>
             <p class="message" id="move-booking-status" role="status"></p>
           </form>
+        </dialog>
+        <dialog id="cancel-booking-dialog" aria-labelledby="cancel-booking-title" aria-describedby="cancel-booking-summary">
+          <h3 id="cancel-booking-title">Opravdu chcete odebrat rezervaci?</h3>
+          <p id="cancel-booking-summary"></p>
+          <p id="cancel-booking-payment" hidden>Odebrání rezervace automaticky nevrací platbu kartou. Platbu případně vyřešte v GP webpay.</p>
+          <div class="actions">
+            <button type="button" class="secondary" id="cancel-booking-no" autofocus>Ne</button>
+            <button type="button" class="danger-action" id="cancel-booking-yes">Ano</button>
+          </div>
+          <p class="message" id="cancel-booking-status" role="status"></p>
         </dialog>
         <details class="owner-workspace-card">
           <summary>Pořadí řidičů pro rezervace</summary>

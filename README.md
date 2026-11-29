@@ -28,6 +28,10 @@ V části **Řidiči → Můj kalendář** vyberte den. Pro každý den samostat
 
 Řidiči i majitel mají vizuální přehled **Měsíc / Týden / Den**. Mezi obdobími se přechází šipkami, tlačítko **Dnes** vrátí aktuální datum. Zelená značí směnu, červená výslovně zadanou celodenní nedostupnost a šedá den bez směny. Klepnutí kamkoli do políčka vybere den; řidiči u dnešního a budoucích dnů rovnou otevře formulář pro úpravu směn. Majitel vidí detail dne se směnami a rezervacemi a může přehled i detail filtrovat podle řidiče. V měsíčním pohledu se při větším počtu položek zobrazí jejich zbývající počet; úplný rozpis je v detailu dne.
 
+V kalendáři majitele má každý den s rezervací žluté zvýraznění a odznak s počtem vyzvednutí. Počet zahrnuje nezrušené rezervace z aplikace (včetně DEMO), telefonu i rezervačního kalendáře, přidělené i nepřidělené. Po kliknutí na den se pod kalendářem rozbalí seznam rezervací seřazený podle času vyzvednutí, se jménem řidiče nebo označením „Nepřiděleno“. Počet i seznam se řídí datem vyzvednutí v českém časovém pásmu a nemění se při filtrování směn podle řidiče.
+
+Majitel může z denního seznamu odebrat rezervaci před začátkem obsazení. Odebrání vyžaduje dvě potvrzení **Ano**; volba **Ne** v kterémkoli kroku nic nemění. Zrušená rezervace už neblokuje termín a zmizí z kalendáře; v celkovém přehledu zůstane označená jako zrušená. Případná platba kartou se automaticky nevrací.
+
 ## Propojení s webem a aplikací
 
 Web Taxi Koblížek odkazuje na `app.taxikoblizek.cz`. **Objednat na později** je pro přihlášené zákazníky. Skutečná rezervace blokuje termín od odjezdu na přistavení po návrat na základnu; návrat se do ceny nepočítá. Zkušební zápisy se zobrazují s označením **DEMO – nevyjíždět**, ale skutečným zákazníkům ani telefonickým objednávkám neberou kapacitu.

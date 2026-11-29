@@ -366,7 +366,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (path.endsWith('/reservation-payment')) {
             checkPhone();
             const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
-            const result = store.changePayment(requestId, phone, ({ payment, busyFrom, driver, endAt, cancelledAt, priceCzk, pickupAt }) => {
+            const result = store.changePayment(requestId, phone, ({ payment, busyFrom, driver, endAt, cancelledAt, cancelledByOwner, priceCzk, pickupAt }) => {
               const now = currentTime;
               const amountValid = Number.isSafeInteger(body.amountCzk) && body.amountCzk >= 0;
               const orderValid = typeof body.orderNumber === 'string' && /^\d{1,15}$/.test(body.orderNumber);
@@ -383,7 +383,7 @@ export function createApp(filename, accounts, publicUrl = null, {
                 if (!cancelledAt && now < busyFrom && ['held', 'unpaid'].includes(payment.state)) {
                   return { ...payment, state: 'paid', amountCzk: body.amountCzk };
                 }
-                return { ...payment, state: payment.state === 'expired' ? 'late-paid' : payment.state,
+                return { ...payment, state: cancelledByOwner || payment.state === 'expired' ? 'late-paid' : payment.state,
                   latePayment: true, ...(cancelledAt && { cancelledAt }) };
               }
               if (cancelledAt || now >= endAt || payment.demoVersion !== body.demoVersion) return null;
@@ -509,6 +509,15 @@ export function createApp(filename, accounts, publicUrl = null, {
             ...booking,
             driverName: names.get(booking.driver) ?? booking.driver,
           })));
+        }
+        case 'POST /api/cancel-booking': {
+          requireRole(user, 'owner');
+          const { id } = await readJson(req);
+          if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'Vyberte platnou rezervaci.');
+          const status = store.cancelBooking(id, clock);
+          if (status === 'missing') throw new HttpError(404, 'Rezervace nebyla nalezena.');
+          if (status === 'closed') throw new HttpError(409, 'Odebrat lze jen nezrušenou rezervaci před začátkem obsazení.');
+          return send(res, 200, { cancelled: true });
         }
         case 'PUT /api/booking-driver': {
           requireRole(user, 'owner');

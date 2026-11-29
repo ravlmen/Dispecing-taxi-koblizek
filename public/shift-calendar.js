@@ -21,7 +21,8 @@ function button(text, label = text) {
   return node;
 }
 
-export function createShiftCalendar(root, { input, load, selectedDriver = () => '', onDrivers, onError, onDayClick }) {
+export function createShiftCalendar(root, { input, load, selectedDriver = () => '', onDrivers, onError, onDayClick, dayDetails }) {
+  const showBookings = Boolean(dayDetails);
   let view = 'month';
   let version = 0;
   let result;
@@ -35,6 +36,7 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
   const legend = element('div', '', 'shift-calendar-legend');
   legend.append(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
     element('span', 'Bez směny', 'shift-chip shift-empty'));
+  if (showBookings) legend.append(element('span', 'Rezervace · počet vyzvednutí', 'shift-calendar-bookings'));
   const viewButtons = new Map([
     ['month', button('Měsíc')], ['week', button('Týden')], ['day', button('Den')],
   ]);
@@ -74,7 +76,7 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
 
   function render() {
     if (!result) return;
-    const { start, end, shifts, daysOff, drivers } = result;
+    const { start, end, shifts, daysOff, drivers, bookingDays } = result;
     const driver = selectedDriver();
     const names = new Map(drivers.map(({ username, name }) => [username, name]));
     const label = (username, text) => onDrivers && !driver ? `${names.get(username)} · ${text}` : text;
@@ -91,15 +93,22 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
     for (let day = start; day < end; day = shiftDay(day)) {
       const cell = element('div', '', 'shift-calendar-cell');
       const selected = day === input.value;
+      const bookings = showBookings ? bookingDays[day] ?? 0 : 0;
+      const dayLabel = dayFormat.format(utcDate(day));
       const dayButton = button(view === 'month' ? String(utcDate(day).getUTCDate()) : dayFormat.format(utcDate(day)),
-        dayFormat.format(utcDate(day)));
+        bookings ? `${dayLabel} · Rezervace: ${bookings}` : dayLabel);
       dayButton.classList.add('shift-calendar-date');
       dayButton.setAttribute('aria-pressed', String(selected));
       if (day === today) dayButton.setAttribute('aria-current', 'date');
+      if (dayDetails) dayButton.setAttribute('aria-controls', dayDetails.id);
       const editable = onDayClick && day >= today;
       if (editable) dayButton.setAttribute('aria-haspopup', 'dialog');
       dayButton.addEventListener('click', () => {
         choose(day);
+        if (dayDetails) {
+          dayDetails.open = true;
+          dayDetails.querySelector('summary').focus();
+        }
         if (editable) onDayClick(day);
       });
       if (selected) {
@@ -128,7 +137,14 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
       }
       list.id = `${root.id}-entries-${day}`;
       dayButton.setAttribute('aria-describedby', list.id);
-      cell.append(dayButton, list);
+      cell.append(dayButton);
+      if (bookings) {
+        cell.classList.add('shift-calendar-has-bookings');
+        const badge = element('span', String(bookings), 'shift-calendar-bookings shift-calendar-bookings-count');
+        badge.setAttribute('aria-hidden', 'true');
+        cell.append(badge);
+      }
+      cell.append(list);
       grid.append(cell);
     }
     if (hasFocus) activeButton?.focus();
@@ -149,7 +165,7 @@ export function createShiftCalendar(root, { input, load, selectedDriver = () => 
       : view === 'week' ? `${shortFormat.format(utcDate(start))} – ${shortFormat.format(utcDate(shiftDay(end, -1)))} ${utcDate(shiftDay(end, -1)).getUTCFullYear()}`
       : dayFormat.format(utcDate(start));
     status.classList.remove('error');
-    status.textContent = 'Načítám směny…';
+    status.textContent = showBookings ? 'Načítám směny a rezervace…' : 'Načítám směny…';
     const samePeriod = result?.start === start && result?.end === end && result?.view === view;
     if (samePeriod) render();
     else {

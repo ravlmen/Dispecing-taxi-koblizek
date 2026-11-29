@@ -21,6 +21,9 @@ const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
 const ownerDay = byId('owner-day');
 const ownerDriver = byId('owner-driver');
+const ownerDayReservations = byId('owner-day-reservations');
+const ownerDayReservationsTitle = byId('owner-day-reservations-title');
+const ownerDayReservationsContent = byId('owner-day-reservations-content');
 const today = localDay(Date.now());
 bookingDay.min = today;
 bookingDay.max = shiftDay(today, bookingDays);
@@ -36,6 +39,7 @@ const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
 });
 const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
   input: ownerDay, load: (from, to) => overview('owner', from, to),
+  dayDetails: ownerDayReservations,
   selectedDriver: () => ownerDriver.value,
   onDrivers(drivers) {
     overviewDrivers = drivers;
@@ -113,6 +117,39 @@ function calendarList(section, title, items, empty) {
   section.append(heading, list);
 }
 
+const ownerDayFormat = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'long', timeZone: 'Europe/Prague' });
+
+function renderOwnerDayReservations(calendar) {
+  const entries = [
+    ...calendar.drivers.flatMap(({ name, bookings }) => bookings.map((booking) => ({ booking, driver: name }))),
+    ...calendar.unassigned.map((booking) => ({ booking, driver: 'Nepřiděleno' })),
+  ].filter(({ booking }) => localDay(booking.pickupAt) === calendar.date)
+    .sort((a, b) => a.booking.pickupAt.localeCompare(b.booking.pickupAt) || a.booking.id - b.booking.id);
+  const date = ownerDayFormat.format(new Date(`${calendar.date}T12:00:00Z`));
+  ownerDayReservationsTitle.textContent = `Rezervace na ${date} · ${entries.length}`;
+  if (!entries.length) {
+    ownerDayReservationsContent.textContent = 'Na tento den nejsou žádné rezervace.';
+    return;
+  }
+  const list = document.createElement('ul');
+  for (const { booking, driver } of entries) {
+    const item = listItem('');
+    const heading = document.createElement('strong');
+    heading.textContent = `${formatAt(booking.pickupAt)} · Řidič: ${driver}`;
+    const route = document.createElement('p');
+    route.textContent = `${booking.pickup} → ${booking.destination}`;
+    const customer = document.createElement('p');
+    customer.textContent = `#${booking.id} · ${booking.customer}, ${booking.phone}`;
+    item.append(heading, route, customer, bookingSourceBadge(booking.source));
+    const action = moveBookingButton(booking);
+    if (action) item.append(action);
+    const cancel = cancelBookingButton(booking);
+    if (cancel) item.append(cancel);
+    list.append(item);
+  }
+  ownerDayReservationsContent.replaceChildren(list);
+}
+
 function renderOwnerCalendar() {
   if (!ownerCalendar) return;
   const root = byId('owner-calendar');
@@ -157,20 +194,27 @@ async function loadOwnerCalendar() {
   void ownerShiftOverview.refresh();
   ownerCalendar = null;
   byId('owner-calendar').replaceChildren();
+  ownerDayReservationsTitle.textContent = 'Rezervace vybraného dne';
   if (!ownerDay.value) {
+    ownerDayReservationsContent.textContent = 'Vyberte den v kalendáři.';
     message('owner-calendar-status', 'Vyberte den přehledu.');
     return;
   }
+  ownerDayReservationsContent.textContent = 'Načítám rezervace…';
   message('owner-calendar-status', 'Načítám přehled směn a rezervací…');
   try {
     const calendar = await api(`owner-calendar?date=${encodeURIComponent(ownerDay.value)}`);
     if (version !== accountVersion || request !== ownerCalendarVersion) return;
     ownerCalendar = calendar;
     syncOwnerDriverOptions();
+    renderOwnerDayReservations(calendar);
     renderOwnerCalendar();
     ownerShiftOverview.render();
   } catch (error) {
-    if (request === ownerCalendarVersion) accountError('owner-calendar-status', error, version);
+    if (version === accountVersion && request === ownerCalendarVersion) {
+      ownerDayReservationsContent.textContent = 'Rezervace dne se nepodařilo načíst. Zkuste obnovit kalendář.';
+      accountError('owner-calendar-status', error, version);
+    }
   }
 }
 
@@ -293,12 +337,17 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   overviewDrivers = [];
   driverShiftOverview.reset();
   ownerShiftOverview.reset();
+  ownerDayReservations.open = false;
+  ownerDayReservationsTitle.textContent = 'Rezervace vybraného dne';
+  ownerDayReservationsContent.replaceChildren();
   byId('owner-calendar').replaceChildren();
   ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
   byId('shift').reset();
   availabilityEditorVersion++;
   if (dayAvailabilityDialog.open) dayAvailabilityDialog.close();
   if (moveBookingDialog.open) moveBookingDialog.close();
+  if (cancelBookingDialog.open) cancelBookingDialog.close();
+  message('cancel-booking-result');
   dayAvailabilityForm.hidden = true;
   dayAvailabilityRows.replaceChildren();
   message('saved-day-availability');
@@ -506,7 +555,7 @@ async function loadBookings() {
       const action = row.insertCell();
       const button = moveBookingButton(booking);
       if (button) action.append(button);
-      else action.textContent = '—';
+      else action.textContent = booking.cancelledByOwner ? 'Zrušeno dispečinkem' : '—';
       return row;
     }));
     message('owner-status', bookings.length ? `Počet rezervací: ${bookings.length}` : 'Zatím nejsou žádné rezervace.');
@@ -571,6 +620,63 @@ function ownerBookingItem(booking) {
   if (action) item.append(action);
   return item;
 }
+
+const cancelBookingDialog = byId('cancel-booking-dialog');
+const cancelBookingYes = byId('cancel-booking-yes');
+const cancelBookingNo = byId('cancel-booking-no');
+let cancelBookingTarget;
+let cancelBookingStep;
+let cancelBookingPending = false;
+
+function cancelBookingButton(booking) {
+  if (booking.cancelledAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
+  const control = document.createElement('button');
+  control.type = 'button';
+  control.className = 'secondary move-booking-action';
+  control.textContent = 'Odebrat rezervaci';
+  control.setAttribute('aria-label', `Odebrat rezervaci č. ${booking.id}`);
+  control.addEventListener('click', () => {
+    cancelBookingTarget = booking;
+    cancelBookingStep = 1;
+    byId('cancel-booking-title').textContent = 'Opravdu chcete odebrat rezervaci?';
+    byId('cancel-booking-summary').textContent = `#${booking.id} · ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination}`;
+    byId('cancel-booking-payment').hidden = booking.source !== 'app' || !['card-now', 'card-later'].includes(booking.paymentMode);
+    message('cancel-booking-status');
+    message('cancel-booking-result');
+    cancelBookingDialog.showModal();
+  });
+  return control;
+}
+
+cancelBookingNo.addEventListener('click', () => cancelBookingDialog.close());
+cancelBookingDialog.addEventListener('cancel', (event) => {
+  if (cancelBookingPending) event.preventDefault();
+});
+cancelBookingYes.addEventListener('click', async (event) => {
+  if (cancelBookingPending || event.detail > 1) return;
+  if (cancelBookingStep === 1) {
+    cancelBookingStep = 2;
+    byId('cancel-booking-title').textContent = 'Jste si opravdu jistý, že rezervaci chcete odstranit?';
+    cancelBookingNo.focus();
+    return;
+  }
+  const version = accountVersion;
+  const { id } = cancelBookingTarget;
+  cancelBookingPending = cancelBookingYes.disabled = cancelBookingNo.disabled = true;
+  message('cancel-booking-status', 'Odebírám rezervaci…');
+  try {
+    await api('cancel-booking', 'POST', { id });
+    if (version !== accountVersion) return;
+    cancelBookingDialog.close();
+    ownerDayReservationsTitle.focus();
+    message('cancel-booking-result', `Rezervace č. ${id} byla odebrána z kalendáře.`);
+    await Promise.all([loadOwnerCalendar(), loadBookings()]);
+  } catch (error) {
+    accountError('cancel-booking-status', error, version);
+  } finally {
+    cancelBookingPending = cancelBookingYes.disabled = cancelBookingNo.disabled = false;
+  }
+});
 
 async function openMoveBooking(booking) {
   const version = accountVersion;
