@@ -6,12 +6,15 @@ import { fileURLToPath } from 'node:url';
 import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopyDays, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { openStore } from './store.js';
 import { createStaffClient } from './staff.js';
+import { dispatchBases } from '../public/dispatch-bases.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/app.js', ['app.js', 'text/javascript']],
   ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
+  ['/address-autocomplete.js', ['address-autocomplete.js', 'text/javascript']],
+  ['/dispatch-bases.js', ['dispatch-bases.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
   ['/dispatch.webmanifest', ['dispatch.webmanifest', 'application/manifest+json']],
   ...[48, 192, 512].map((size) => [`/dispatch-icon-${size}.png`, [`dispatch-icon-${size}.png`, 'image/png']]),
@@ -87,6 +90,30 @@ function timestamp(value, label) {
     throw new HttpError(400, `${label}: zadejte platné datum a čas.`);
   }
   return value;
+}
+
+function baseId(value) {
+  if (!dispatchBases.some(({ id }) => id === value)) throw new HttpError(400, 'Vyberte platnou základnu.');
+  return value;
+}
+
+function routePlans(body) {
+  if (body.routePlans === undefined && body.areaId === undefined) return null;
+  const area = baseId(body.areaId);
+  if (!Array.isArray(body.routePlans) || body.routePlans.length !== dispatchBases.length
+      || new Set(body.routePlans.map((plan) => plan?.baseId)).size !== dispatchBases.length) {
+    throw new HttpError(400, 'Chybí výpočet trasy pro obě základny.');
+  }
+  const plans = body.routePlans.map((plan) => ({
+    baseId: baseId(plan.baseId),
+    approachMinutes: routeMinutes(plan.approachMinutes, 0),
+    rideMinutes: routeMinutes(plan.rideMinutes, 1),
+    returnMinutes: routeMinutes(plan.returnMinutes, 0),
+  }));
+  return { area, at: (at) => plans.map((plan) => ({
+    baseId: plan.baseId, start: addMinutes(at, -plan.approachMinutes),
+    dropoff: addMinutes(at, plan.rideMinutes), end: addMinutes(at, plan.rideMinutes + plan.returnMinutes),
+  })) };
 }
 
 function dateOnly(value) {
@@ -299,6 +326,73 @@ export function createApp(filename, accounts, publicUrl = null, {
       }
 
       switch (route) {
+        case 'GET /api/driver-planning': {
+          if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
+          const settings = new Map(store.planning().map((entry) => [entry.driver, entry]));
+          const drivers = user.role === 'owner' ? await activeDrivers() : [{ username: user.username, name: user.name }];
+          return send(res, 200, { bases: dispatchBases, drivers: drivers.map(({ username, name }) => ({
+            username, name, baseId: settings.get(username)?.baseId ?? null, areas: settings.get(username)?.areas ?? [],
+          })) });
+        }
+        case 'PUT /api/driver-planning': {
+          if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
+          const body = await readJson(req);
+          const driver = user.role === 'owner' ? text(body.driver, 'Řidič', 48) : user.username;
+          if (user.role === 'driver' && (body.areas !== undefined || (body.driver !== undefined && body.driver !== driver))) {
+            throw new HttpError(403, 'Oblasti přiděluje pouze majitel.');
+          }
+          if (!(await activeDrivers()).some(({ username }) => username === driver)) throw new HttpError(400, 'Vyberte platného řidiče.');
+          const base = baseId(body.baseId);
+          if (user.role === 'owner') {
+            if (!Array.isArray(body.areas) || body.areas.length > dispatchBases.length
+                || new Set(body.areas).size !== body.areas.length) throw new HttpError(400, 'Vyberte povolené oblasti.');
+            store.setPlanning(driver, base, body.areas.map(baseId));
+          } else store.setBase(driver, base);
+          return send(res, 204);
+        }
+        case 'POST /api/phone-route-plan': {
+          if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
+          if (!staff) throw new HttpError(503, 'Výpočet trasy vyžaduje propojení s hlavní aplikací.');
+          const body = await readJson(req);
+          const driver = user.role === 'owner' ? text(body.driver, 'Řidič', 48) : user.username;
+          if (user.role === 'driver' && body.driver !== undefined && body.driver !== driver) throw new HttpError(403, 'Můžete plánovat jen vlastní jízdu.');
+          if (!(await activeDrivers()).some(({ username }) => username === driver)) throw new HttpError(400, 'Vyberte platného řidiče.');
+          const profile = store.planning().find((entry) => entry.driver === driver);
+          if (!profile?.baseId) throw new HttpError(409, 'Nejprve řidiči nastavte jeho výchozí základnu.');
+          const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
+          if (pickupAt <= clock()) throw new HttpError(400, 'Vyzvednutí musí být v budoucnosti.');
+          const coords = (value) => value && Number.isFinite(value.lat) && Number.isFinite(value.lon)
+            && Math.abs(value.lat) <= 90 && Math.abs(value.lon) <= 180;
+          if (!coords(body.pickupCoords) || !coords(body.destinationCoords)) throw new HttpError(400, 'Vyberte obě adresy z nabídky Mapy.com.');
+          if (!Number.isSafeInteger(body.reserveMinutes) || body.reserveMinutes < 0 || body.reserveMinutes > 180) {
+            throw new HttpError(400, 'Rezerva musí být 0 až 180 celých minut.');
+          }
+          const upstream = await staff.request('POST', '/api/dispatch-staff/route-plan', {
+            pickupCoords: body.pickupCoords, destinationCoords: body.destinationCoords,
+            pickupAt, baseId: profile.baseId, reserveMinutes: body.reserveMinutes,
+          });
+          const result = await upstream.json();
+          if (!upstream.ok) throw new HttpError(upstream.status >= 500 ? 502 : upstream.status,
+            typeof result?.error === 'string' ? result.error : 'Výpočet trasy není dostupný.');
+          timestamp(result.busyFrom, 'Výjezd');
+          timestamp(result.endAt, 'Návrat');
+          if (user.role === 'driver' && !profile.areas.includes(result.areaId)) {
+            throw new HttpError(403, 'Tato trasa je mimo vaše povolené oblasti. Obraťte se na majitele.');
+          }
+          return send(res, 200, result);
+        }
+        case 'GET /api/places/suggest': {
+          const search = new URLSearchParams(query).get('query')?.trim() ?? '';
+          if (search.length < 3 || search.length > 150) {
+            throw new HttpError(400, 'Zadejte 3 až 150 znaků adresy nebo názvu místa.');
+          }
+          if (!staff) throw new HttpError(503, 'Našeptávání Mapy.com vyžaduje propojení s hlavní aplikací.');
+          const upstream = await staff.request('GET', path, undefined, new URLSearchParams({ query: search }).toString());
+          if (!upstream.ok) throw new HttpError(502, 'Vyhledávání přes Mapy.com teď není dostupné. Adresu můžete zadat ručně.');
+          const result = await upstream.json();
+          if (!Array.isArray(result?.items)) throw new HttpError(502, 'Vyhledávání přes Mapy.com vrátilo neplatné výsledky.');
+          return send(res, 200, { items: result.items });
+        }
         case 'GET /api/session':
           return send(res, 200, { user, managedStaff: Boolean(staff) });
         case 'POST /api/login': {
@@ -423,6 +517,7 @@ export function createApp(filename, accounts, publicUrl = null, {
             return send(res, 200, { bookings: store.dueBookings(text(body.driver, 'Řidič', 48), clock()) });
           }
           const allowed = driverList(body.drivers);
+          const planning = routePlans(body);
           const approach = routeMinutes(body.approachMinutes, 0);
           const ride = routeMinutes(body.rideMinutes, 1);
           const returnMinutes = routeMinutes(body.returnMinutes, 0);
@@ -439,7 +534,9 @@ export function createApp(filename, accounts, publicUrl = null, {
             if (!candidates.length) throw new HttpError(422, 'Tento čas kvůli změně času v daný den neexistuje.');
             const eligibleTimes = candidates.filter((at) => at >= earliestPickup);
             return send(res, 200, { time, slots: eligibleTimes.filter((at) =>
-              start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed, demo ? 'app-demo' : 'app')),
+              planning
+                ? store.availablePlanned(planning.at(at), planning.area, allowed, currentTime, demo ? 'app-demo' : 'app')
+                : start(at) > currentTime && store.available(start(at), end(at), legacyDrivers, allowed, demo ? 'app-demo' : 'app')),
               ...(!eligibleTimes.length && { tooSoon: true }),
             });
           }
@@ -452,7 +549,9 @@ export function createApp(filename, accounts, publicUrl = null, {
             if (!previous) return null;
             if (previous.pickupAt !== pickupAt || previous.phone !== phone
                 || previous.paymentMode !== (body.payment?.mode ?? null)) throw new HttpError(409, 'Pro tuto nabídku už byla vytvořena jiná rezervace.');
-            return { id: previous.id };
+            return { id: previous.id, ...(previous.baseId && {
+              baseId: previous.baseId, busyFrom: previous.busyFrom, endAt: previous.endAt, dropoffAt: previous.dropoffAt,
+            }) };
           };
           const existing = existingResult();
           if (existing) return send(res, 200, existing);
@@ -460,7 +559,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (pickupAt < earliestPickup) return send(res, 409, {
             code: 'PICKUP_TOO_SOON', error: 'Plánovanou jízdu lze objednat nejdříve za 120 minut. Pro dřívější čas použijte běžnou objednávku.',
           });
-          if (start(pickupAt) <= currentTime) {
+          if (!planning && start(pickupAt) <= currentTime) {
             throw new HttpError(409, 'Termín už není dostupný.');
           }
           if (!Number.isSafeInteger(body.priceCzk) || body.priceCzk < 0) throw new HttpError(400, 'Neplatná cena.');
@@ -474,13 +573,16 @@ export function createApp(filename, accounts, publicUrl = null, {
             if (demo && store.demoBlock(phone, demoVersion)) throw new HttpError(409, 'Testovací účet je zablokován.');
             payment = { mode, demoVersion, state: mode === 'card-now' ? (demo ? 'paid' : 'held') : mode === 'cash' ? 'cash' : 'unpaid',
               ...(mode === 'card-now' && (demo ? { amountCzk: body.priceCzk, early: true } :
-                { holdUntil: [addMinutes(currentTime, 15), start(pickupAt)].sort()[0] })) };
+                { holdUntil: planning ? addMinutes(currentTime, 15) : [addMinutes(currentTime, 15), start(pickupAt)].sort()[0] })) };
           }
           const data = {
             pickupAt, customer: text(body.customer, 'Jméno', 100), phone,
             pickup: text(body.pickup, 'Místo vyzvednutí', 200), destination: text(body.destination, 'Cíl', 200),
           };
-          const result = store.book(data, start(pickupAt), end(pickupAt), currentTime, legacyDrivers,
+          const result = planning
+            ? store.bookPlanned(data, planning.at(pickupAt), planning.area, allowed, currentTime, body.priceCzk,
+              requestId, appRidePayload(body.appRide, demo), payment, demo ? 'app-demo' : 'app')
+            : store.book(data, start(pickupAt), end(pickupAt), currentTime, legacyDrivers,
             body.priceCzk, requestId, addMinutes(pickupAt, ride),
             { allowed, source: demo ? 'app-demo' : 'app', appPayload: appRidePayload(body.appRide, demo), payment });
           if (result) return send(res, 201, result);
@@ -572,8 +674,19 @@ export function createApp(filename, accounts, publicUrl = null, {
             destination: text(body.destination, 'Cíl', 200),
           };
           const note = body.note === undefined || body.note === '' ? '' : text(body.note, 'Poznámka', 400);
-          const result = store.book(data, start, end, now, legacyDrivers, null, null, null,
-            { allowed: JSON.stringify([driver]), source: 'phone', note });
+          const planning = routePlans(body);
+          const plans = planning?.at(pickupAt);
+          const profile = planning && store.planning().find((entry) => entry.driver === driver);
+          const homeBase = profile?.baseId;
+          if (planning && user.role === 'driver' && !profile?.areas.includes(planning.area)) {
+            throw new HttpError(403, 'Tato trasa je mimo vaše povolené oblasti. Obraťte se na majitele.');
+          }
+          const plan = plans?.find((entry) => entry.baseId === homeBase);
+          if (planning && (!plan || plan.start !== start || plan.end !== end)) {
+            throw new HttpError(409, 'Základna nebo výpočet se změnil. Obnovte návrh, případně zadejte blok ručně.');
+          }
+          const result = store.book(data, start, end, now, legacyDrivers, null, null, plan?.dropoff ?? null,
+            { allowed: JSON.stringify([driver]), source: 'phone', note, baseId: homeBase || null, plans });
           if (!result) throw new HttpError(409, 'Řidič nemá směnu na celý zadaný čas nebo už má jinou rezervaci.');
           return send(res, 201, result);
         }

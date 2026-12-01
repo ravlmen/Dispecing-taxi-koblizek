@@ -44,6 +44,11 @@ export function openStore(filename) {
       username TEXT PRIMARY KEY,
       position INTEGER NOT NULL UNIQUE CHECK (position > 0)
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS driver_planning (
+      driver TEXT PRIMARY KEY,
+      base_id TEXT CHECK (base_id IN ('trebechovice', 'pohori')),
+      areas TEXT NOT NULL DEFAULT '[]'
+    ) STRICT;
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -61,6 +66,8 @@ export function openStore(filename) {
     if (!columns.some(({ name }) => name === 'cancelled_at')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_at TEXT');
     if (!columns.some(({ name }) => name === 'cancelled_by_owner')) db.exec('ALTER TABLE bookings ADD COLUMN cancelled_by_owner INTEGER NOT NULL DEFAULT 0');
     if (!columns.some(({ name }) => name === 'driver_confirmed_at')) db.exec('ALTER TABLE bookings ADD COLUMN driver_confirmed_at TEXT');
+    if (!columns.some(({ name }) => name === 'base_id')) db.exec('ALTER TABLE bookings ADD COLUMN base_id TEXT');
+    if (!columns.some(({ name }) => name === 'base_plans')) db.exec('ALTER TABLE bookings ADD COLUMN base_plans TEXT');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
     db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
     db.exec('COMMIT');
@@ -91,12 +98,46 @@ export function openStore(filename) {
   `;
   const available = db.prepare(`SELECT EXISTS (${eligible}) AS free`);
   const book = db.prepare(`
-    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload, payment)
+    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload, payment, base_id, base_plans)
     SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver, :end, :start,
-           :price, :requestId, :dropoffAt, :source, :note, :appPayload, :payment
+           :price, :requestId, :dropoffAt, :source, :note, :appPayload, :payment, :base, :plans
     FROM (${eligible}) WHERE true ON CONFLICT(request_id) DO NOTHING RETURNING id
   `);
-  const previous = db.prepare(`SELECT id, phone, pickup_at AS pickupAt, json_extract(payment, '$.mode') AS paymentMode FROM bookings WHERE request_id = ?`);
+  const plannedEligible = `
+    SELECT DISTINCT s.driver, p.base_id AS baseId,
+      json_extract(plan.value, '$.start') AS busyFrom,
+      json_extract(plan.value, '$.end') AS endAt,
+      json_extract(plan.value, '$.dropoff') AS dropoffAt
+    FROM driver_planning AS p
+    JOIN json_each(:plans) AS plan ON json_extract(plan.value, '$.baseId') = p.base_id
+    JOIN shifts AS s ON s.driver = p.driver
+    LEFT JOIN driver_priority AS priority ON priority.username = s.driver
+    WHERE s.driver IN (SELECT value FROM json_each(:allowed))
+      AND EXISTS (SELECT 1 FROM json_each(p.areas) WHERE value = :area)
+      AND json_extract(plan.value, '$.start') > :now
+      AND s.start_at <= json_extract(plan.value, '$.start')
+      AND s.end_at >= json_extract(plan.value, '$.end')
+      AND ${noOverlap('s.driver', "json_extract(plan.value, '$.start')", "json_extract(plan.value, '$.end')", ':source')}
+    ORDER BY priority.position IS NULL, priority.position,
+      CASE WHEN NOT EXISTS (SELECT 1 FROM driver_priority)
+           THEN (SELECT MAX(b.id) FROM bookings AS b WHERE b.driver = s.driver) END, s.driver
+    LIMIT 1
+  `;
+  const availablePlanned = db.prepare(`SELECT EXISTS (${plannedEligible}) AS free`);
+  const bookPlanned = db.prepare(`
+    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver,
+      end_at, busy_from, dropoff_at, price_czk, request_id, source, app_payload, payment, base_id, base_plans)
+    SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver,
+      endAt, busyFrom, dropoffAt, :price, :requestId, :source, :appPayload,
+      CASE WHEN json_extract(:payment, '$.state') = 'held'
+        THEN json_set(:payment, '$.holdUntil', MIN(json_extract(:payment, '$.holdUntil'), busyFrom))
+        ELSE :payment END, baseId, :plans
+    FROM (${plannedEligible}) WHERE true
+    ON CONFLICT(request_id) DO NOTHING
+    RETURNING id, busy_from AS busyFrom, end_at AS endAt, dropoff_at AS dropoffAt, base_id AS baseId
+  `);
+  const previous = db.prepare(`SELECT id, phone, pickup_at AS pickupAt, busy_from AS busyFrom, end_at AS endAt,
+    dropoff_at AS dropoffAt, base_id AS baseId, json_extract(payment, '$.mode') AS paymentMode FROM bookings WHERE request_id = ?`);
   const activeHold = db.prepare(`SELECT 1 FROM bookings WHERE phone = ? AND cancelled_at IS NULL
     AND json_extract(payment, '$.state') = 'held' LIMIT 1`);
   const bookingProjection = `
@@ -111,17 +152,25 @@ export function openStore(filename) {
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
   const bookingById = db.prepare(`${bookingProjection} WHERE id = ?`);
+  const bookingPlans = db.prepare('SELECT base_plans AS plans FROM bookings WHERE id = ?');
   const cancelBooking = db.prepare(`UPDATE bookings SET cancelled_at = :now, cancelled_by_owner = 1
     WHERE id = :id AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) > :now`);
   const moveBooking = db.prepare(`
-    UPDATE bookings AS target SET driver = :driver, driver_confirmed_at = NULL
+    UPDATE bookings AS target SET driver = :driver, driver_confirmed_at = NULL,
+      busy_from = COALESCE(:start, busy_from), end_at = COALESCE(:end, end_at),
+      dropoff_at = COALESCE(:dropoff, dropoff_at), base_id = COALESCE(:base, base_id),
+      payment = CASE WHEN json_extract(payment, '$.state') = 'held' AND :start IS NOT NULL
+        THEN json_set(payment, '$.holdUntil', MIN(json_extract(payment, '$.holdUntil'), :start))
+        ELSE payment END
     WHERE id = :id AND driver IS :expectedDriver AND driver IS NOT :driver
       AND cancelled_at IS NULL AND end_at IS NOT NULL AND COALESCE(busy_from, pickup_at) > :now
+      AND COALESCE(:start, busy_from, pickup_at) > :now
       AND EXISTS (
         SELECT 1 FROM shifts AS s WHERE s.driver = :driver
-          AND s.start_at <= COALESCE(target.busy_from, target.pickup_at) AND s.end_at >= target.end_at
+          AND s.start_at <= COALESCE(:start, target.busy_from, target.pickup_at)
+          AND s.end_at >= COALESCE(:end, target.end_at)
       )
-      AND ${noOverlap(':driver', 'COALESCE(target.busy_from, target.pickup_at)', 'target.end_at', 'target.source')}
+      AND ${noOverlap(':driver', 'COALESCE(:start, target.busy_from, target.pickup_at)', 'COALESCE(:end, target.end_at)', 'target.source')}
     RETURNING id, driver
   `);
   const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
@@ -236,6 +285,15 @@ export function openStore(filename) {
   const drivers = db.prepare('SELECT username, name FROM drivers ORDER BY name, username');
   const addDriver = db.prepare('INSERT INTO drivers VALUES (?, ?, ?) ON CONFLICT DO NOTHING RETURNING username, name');
   const priorityOrder = db.prepare('SELECT username FROM driver_priority ORDER BY position');
+  const driverPlanning = db.prepare('SELECT driver, base_id AS baseId, areas FROM driver_planning');
+  const setDriverPlanning = db.prepare(`
+    INSERT INTO driver_planning (driver, base_id, areas) VALUES (?, ?, ?)
+    ON CONFLICT(driver) DO UPDATE SET base_id = excluded.base_id, areas = excluded.areas
+  `);
+  const setDriverBase = db.prepare(`
+    INSERT INTO driver_planning (driver, base_id, areas) VALUES (?, ?, '[]')
+    ON CONFLICT(driver) DO UPDATE SET base_id = excluded.base_id
+  `);
   const insertPriority = db.prepare('INSERT INTO driver_priority (username, position) VALUES (?, ?)');
 
   function write(action) {
@@ -252,13 +310,26 @@ export function openStore(filename) {
 
   return {
     expireHolds: (now) => expireHolds.run(now),
+    planning: () => driverPlanning.all().map((row) => ({ ...row, areas: JSON.parse(row.areas) })),
+    setPlanning: (driver, baseId, areas) => setDriverPlanning.run(driver, baseId, JSON.stringify(areas)),
+    setBase: (driver, baseId) => setDriverBase.run(driver, baseId),
+    availablePlanned: (plans, area, allowed, now, source) =>
+      availablePlanned.get({ plans: JSON.stringify(plans), area, allowed, now, source }).free === 1,
+    bookPlanned: (data, plans, area, allowed, now, price, requestId, appPayload, payment, source) => write(() => {
+      expireHolds.run(now);
+      if (payment?.state === 'held' && activeHold.get(data.phone)) return null;
+      if (source === 'app-demo' && payment && demoBlock.get(data.phone, payment.demoVersion)) return null;
+      return bookPlanned.get({ ...data, plans: JSON.stringify(plans), area, allowed, now, price, requestId,
+        appPayload, payment: payment ? JSON.stringify(payment) : null, source });
+    }),
     available: (start, end, legacy, allowed = null, source = 'app') => available.get({ start, end, legacy, allowed, source }).free === 1,
     book: ({ customer, phone, pickup, destination, pickupAt }, start, end, now, legacy, price = null, requestId = null, dropoffAt = null,
-      { allowed = null, source = 'calendar', note = '', appPayload = null, payment = null } = {}) => write(() => {
+      { allowed = null, source = 'calendar', note = '', appPayload = null, payment = null, baseId = null, plans = null } = {}) => write(() => {
       expireHolds.run(now);
       if (payment?.state === 'held' && activeHold.get(phone)) return null;
       if (source === 'app-demo' && payment && demoBlock.get(phone, payment.demoVersion)) return null;
-      return book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload, payment: payment ? JSON.stringify(payment) : null });
+      return book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload,
+        payment: payment ? JSON.stringify(payment) : null, base: baseId, plans: plans ? JSON.stringify(plans) : null });
     }),
     dueBookings: (driver, now) => dueBookings.all({ driver, now }).map(unpack),
     confirmBooking: (booking) => confirmBooking.get(booking),
@@ -290,7 +361,12 @@ export function openStore(filename) {
       if (current.cancelledAt || !current.endAt || current.busyFrom <= now) return { status: 'closed' };
       if (current.driver !== expectedDriver) return { status: 'changed' };
       if (current.driver === driver) return { status: 'same' };
-      const booking = moveBooking.get({ id, driver, expectedDriver, now });
+      const savedPlans = bookingPlans.get(id)?.plans;
+      const base = savedPlans && driverPlanning.all().find((entry) => entry.driver === driver)?.baseId;
+      const plan = savedPlans && JSON.parse(savedPlans).find((entry) => entry.baseId === base);
+      if (savedPlans && !plan) return { status: 'unavailable' };
+      const booking = moveBooking.get({ id, driver, expectedDriver, now,
+        start: plan?.start ?? null, end: plan?.end ?? null, dropoff: plan?.dropoff ?? null, base: plan?.baseId ?? null });
       return booking ? { booking } : { status: 'unavailable' };
     }),
     driverBookings: (username, start, end) => driverBookings.all(username, end, start),

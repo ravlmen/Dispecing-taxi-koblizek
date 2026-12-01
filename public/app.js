@@ -1,7 +1,12 @@
 import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, pragueInstants, shiftDay } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
+import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
+import { dispatchBases } from './dispatch-bases.js';
 
 const byId = (id) => document.getElementById(id);
+for (const input of document.querySelectorAll('input[name="pickup"], input[name="destination"]')) {
+  bindAddressAutocomplete(input);
+}
 let user = null;
 let sessionReady = false;
 let accountVersion = 0;
@@ -150,6 +155,8 @@ function renderOwnerDayReservations(calendar) {
 }
 
 function openPhoneBooking(at) {
+  invalidatePhoneRoute();
+  manualPhoneTimes = false;
   const form = byId('phone-booking');
   for (const [field, instant] of [['pickupAt', at], ['startAt', at], ['endAt', addMinutes(at, 60)]]) {
     const value = localMinute(instant);
@@ -161,10 +168,104 @@ function openPhoneBooking(at) {
   }
   byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').open = true;
   message('phone-status');
+  schedulePhoneRoute();
   form.elements.namedItem('pickupAt').focus();
 }
 
 const phonePickup = byId('phone-booking').elements.namedItem('pickupAt');
+const phoneForm = phonePickup.form;
+let routeRequest = 0;
+let routeTimer;
+let manualPhoneTimes = false;
+let phoneRoute;
+let routeController;
+function invalidatePhoneRoute() {
+  routeRequest++;
+  routeController?.abort();
+  clearTimeout(routeTimer);
+  phoneRoute = null;
+  byId('apply-phone-route').hidden = true;
+}
+function applyPhoneRoute() {
+  if (!phoneRoute) return;
+  const start = localMinute(phoneRoute.busyFrom);
+  const end = localMinute(phoneRoute.endAt);
+  if (pragueInstants(start).length !== 1 || pragueInstants(end).length !== 1) {
+    message('phone-route-status', 'Výjezd nebo návrat je při změně času nejednoznačný. Vyplňte časy ručně.', true);
+    return;
+  }
+  phoneForm.elements.namedItem('startAt').value = start;
+  phoneForm.elements.namedItem('endAt').value = end;
+  manualPhoneTimes = false;
+  byId('apply-phone-route').hidden = true;
+}
+async function calculatePhoneRoute() {
+  invalidatePhoneRoute();
+  const version = routeRequest;
+  const pickupCoords = addressCoordinates(phoneForm.elements.namedItem('pickup'));
+  const destinationCoords = addressCoordinates(phoneForm.elements.namedItem('destination'));
+  if (!pickupCoords || !destinationCoords || !phonePickup.value ||
+      (user?.role === 'owner' && !byId('phone-driver').value)) {
+    message('phone-route-status', 'Pro automatický návrh vyberte obě adresy z Mapy.com, řidiče a čas vyzvednutí. Časy můžete zadat i ručně.');
+    return;
+  }
+  const reserve = phoneForm.elements.namedItem('reserveMinutes');
+  if (!reserve.reportValidity()) return;
+  const instants = pragueInstants(phonePickup.value);
+  if (instants.length !== 1) {
+    message('phone-route-status', 'Čas vyzvednutí není při změně času jednoznačný nebo neexistuje.', true);
+    return;
+  }
+  message('phone-route-status', 'Počítám trasu přes základnu řidiče…');
+  const controller = new AbortController();
+  routeController = controller;
+  try {
+    const response = await fetch('/api/phone-route-plan', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(65000)]),
+      body: JSON.stringify({ pickupCoords, destinationCoords, pickupAt: instants[0],
+        driver: user?.role === 'owner' ? byId('phone-driver').value : user?.username,
+        reserveMinutes: Number(reserve.value) }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new ApiError(response.status, result.error ?? 'Výpočet trasy není dostupný.');
+    if (version !== routeRequest) return;
+    phoneRoute = result;
+    const base = dispatchBases.find(({ id }) => id === result.baseId)?.name;
+    message('phone-route-status', `${base} · výjezd ${formatAt(result.busyFrom)} · vyzvednutí ${formatAt(result.pickupAt)} · příjezd do cíle ${formatAt(result.dropoffAt)} · návrat ${formatAt(result.endAt)}. ${result.estimateNotice ?? ''}`
+      + (manualPhoneTimes ? ' Ručně upravené časy zůstaly zachovány. Návrh můžete použít tlačítkem.' : ''));
+    if (manualPhoneTimes) byId('apply-phone-route').hidden = false;
+    else applyPhoneRoute();
+  } catch (error) {
+    if (controller.signal.aborted || version !== routeRequest) return;
+    accountError('phone-route-status', error, accountVersion);
+  }
+}
+function schedulePhoneRoute() {
+  invalidatePhoneRoute();
+  message('phone-route-status', 'Údaje se změnily. Přepočítávám návrh; ruční časy se nepřepíšou.');
+  routeTimer = setTimeout(() => void calculatePhoneRoute(), 400);
+}
+for (const name of ['pickup', 'destination']) {
+  phoneForm.elements.namedItem(name).addEventListener('input', () => {
+    invalidatePhoneRoute();
+    message('phone-route-status', 'Adresa se změnila. Pro nový návrh ji vyberte z Mapy.com nebo upravte časy ručně.');
+  });
+  phoneForm.elements.namedItem(name).addEventListener('address-selected', schedulePhoneRoute);
+}
+for (const name of ['startAt', 'endAt']) {
+  phoneForm.elements.namedItem(name).addEventListener('input', () => { manualPhoneTimes = true; });
+}
+for (const name of ['pickupAt', 'driver', 'reserveMinutes']) {
+  phoneForm.elements.namedItem(name).addEventListener('change', schedulePhoneRoute);
+}
+phoneForm.addEventListener('reset', () => {
+  invalidatePhoneRoute();
+  manualPhoneTimes = false;
+  message('phone-route-status');
+});
+byId('calculate-phone-route').addEventListener('click', () => void calculatePhoneRoute());
+byId('apply-phone-route').addEventListener('click', applyPhoneRoute);
 phonePickup.addEventListener('change', () => {
   if (!phonePickup.value) return;
   const [pickup, repeated] = pragueInstants(phonePickup.value);
@@ -535,6 +636,10 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   driverDayReservationsContent.replaceChildren();
   byId('booking-list').replaceChildren();
   byId('driver-list').replaceChildren();
+  byId('owner-planning-settings').replaceChildren();
+  byId('driver-planning-settings').replaceChildren();
+  message('owner-planning-status');
+  message('driver-planning-status');
   prioritySaving = false;
   setPriority({ drivers: [], configured: false });
   message('driver-priority-status');
@@ -1156,6 +1261,11 @@ bindForm('phone-booking', async (form) => {
   message('phone-status');
   try {
     const data = formValues(form, ['startAt', 'pickupAt', 'endAt']);
+    if (phoneRoute && !manualPhoneTimes && data.startAt === phoneRoute.busyFrom && data.endAt === phoneRoute.endAt
+        && data.pickupAt === phoneRoute.pickupAt) {
+      data.routePlans = phoneRoute.routePlans;
+      data.areaId = phoneRoute.areaId;
+    }
     const { id } = await api('phone-bookings', 'POST', data);
     if (version !== accountVersion) return;
     form.reset();
@@ -1206,9 +1316,86 @@ byId('refresh-calendar').addEventListener('click', () => withButton(byId('refres
 
 async function loadAccount() {
   if (user?.role === 'driver') {
-    await refreshCalendar();
+    await Promise.all([refreshCalendar(), loadPlanningSettings()]);
   } else if (user?.role === 'owner') {
-    await Promise.all([loadBookings(), loadDrivers(), loadOwnerCalendar()]);
+    await Promise.all([loadBookings(), loadDrivers(), loadOwnerCalendar(), loadPlanningSettings()]);
+  }
+}
+
+async function loadPlanningSettings() {
+  const version = accountVersion;
+  const role = user.role;
+  const status = `${role}-planning-status`;
+  try {
+    const { drivers, bases } = await api('driver-planning');
+    if (version !== accountVersion) return;
+    const forms = drivers.map(({ username, name, baseId, areas }) => {
+      const form = document.createElement('form');
+      form.className = 'day-availability';
+      const heading = document.createElement('h3');
+      heading.textContent = name;
+      const label = document.createElement('label');
+      label.textContent = 'Výchozí základna';
+      const select = document.createElement('select');
+      select.required = true;
+      select.append(new Option('Vyberte základnu', ''), ...bases.map(({ id, address }) => new Option(address, id)));
+      select.value = baseId ?? '';
+      label.append(select);
+      form.append(heading, label);
+      const checkboxes = [];
+      if (role === 'owner') {
+        const fieldset = document.createElement('fieldset');
+        const legend = document.createElement('legend');
+        legend.textContent = 'Povolené oblasti automatických rezervací';
+        fieldset.append(legend);
+        for (const base of bases) {
+          const choice = document.createElement('label');
+          const input = document.createElement('input');
+          input.type = 'checkbox';
+          input.value = base.id;
+          input.checked = areas.includes(base.id);
+          checkboxes.push(input);
+          choice.append(input, base.name);
+          fieldset.append(choice);
+        }
+        form.append(fieldset);
+      } else {
+        const info = document.createElement('p');
+        info.textContent = `Majitel povolil oblasti: ${areas.map((id) => bases.find((base) => base.id === id)?.name).join(', ') || 'žádné – automatické rezervace nejsou povoleny'}.`;
+        form.append(info);
+      }
+      const save = document.createElement('button');
+      save.type = 'submit';
+      save.textContent = 'Uložit nastavení';
+      const feedback = document.createElement('p');
+      feedback.setAttribute('role', 'status');
+      form.append(save, feedback);
+      form.addEventListener('submit', (event) => {
+        event.preventDefault();
+        void withButton(save, async () => {
+          const controls = [select, ...checkboxes];
+          controls.forEach((control) => { control.disabled = true; });
+          feedback.textContent = 'Ukládám…';
+          try {
+            await api('driver-planning', 'PUT', { driver: username, baseId: select.value,
+              ...(role === 'owner' && { areas: checkboxes.filter(({ checked }) => checked).map(({ value }) => value) }) });
+            if (version !== accountVersion) return;
+            feedback.textContent = 'Uloženo. Změna platí pro nové rezervace; již přidělené se nemění.';
+            if (role === 'driver' || byId('phone-driver').value === username) schedulePhoneRoute();
+          } catch (error) {
+            if (version === accountVersion) feedback.textContent = error.message;
+          } finally {
+            controls.forEach((control) => { control.disabled = false; });
+          }
+        });
+      });
+      return form;
+    });
+    byId(`${role}-planning-settings`).replaceChildren(...forms);
+    message(status, role === 'owner' && drivers.some(({ baseId, areas }) => !baseId || !areas.length)
+      ? 'Někteří řidiči nemají základnu nebo povolenou oblast. Nastavte je před přijímáním nových automatických rezervací.' : '');
+  } catch (error) {
+    accountError(status, error, version);
   }
 }
 

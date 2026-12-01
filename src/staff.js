@@ -15,13 +15,13 @@ export function createStaffClient(base, key) {
   }
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`) || (method === 'GET' && staticRoutes.test(path));
   const request = (method, path, body, query) => {
-    if (!matches(method, path) && !['GET /api/dispatch-staff/directory', 'POST /api/dispatch-staff/login'].includes(`${method} ${path}`)) {
+    if (!matches(method, path) && !['GET /api/dispatch-staff/directory', 'POST /api/dispatch-staff/login', 'GET /api/places/suggest', 'POST /api/dispatch-staff/route-plan'].includes(`${method} ${path}`)) {
       throw new Error('Nepovolená akce správy týmu.');
     }
     const target = new URL(path, url);
-    if (path === '/api/driver/shifts') target.search = query ?? '';
+    if (path === '/api/driver/shifts' || path === '/api/places/suggest') target.search = query ?? '';
     return fetch(target, {
-      method, redirect: 'error', signal: AbortSignal.timeout(10000),
+      method, redirect: 'error', signal: AbortSignal.timeout(path === '/api/dispatch-staff/route-plan' ? 60000 : 10000),
       headers: {
         'X-Taxi-Staff-Authorization': `Bearer ${key}`,
         ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
