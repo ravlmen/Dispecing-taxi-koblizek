@@ -203,6 +203,43 @@ test('a planned card hold expires at the selected home-base departure, without m
   assert.ok(!(await (await call('due', { driver: 'driver1' })).json()).bookings.length);
 });
 
+test('verified website bookings use real capacity and retain taximeter pricing and contact email', async (t) => {
+  const pickupAt = addMinutes(slotsOn(tomorrow())[0], 12 * 60);
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const owner = await login('owner');
+  const driver = await login('driver1');
+  await request('/api/driver-planning', { method: 'PUT', cookie: owner, body: {
+    driver: 'driver1', baseId: 'pohori', areas: ['trebechovice'],
+  } });
+  await request('/api/shifts', { method: 'POST', cookie: driver, body: {
+    startAt: addMinutes(pickupAt, -100), endAt: addMinutes(pickupAt, 180),
+  } });
+  const data = { ...booking(pickupAt), phone: '420777111222', email: 'guest@example.cz',
+    requestId: 'web-verified-test', drivers: ['driver1'], areaId: 'trebechovice',
+    routePlans: [
+      { baseId: 'trebechovice', approachMinutes: 10, rideMinutes: 60, returnMinutes: 30 },
+      { baseId: 'pohori', approachMinutes: 50, rideMinutes: 60, returnMinutes: 80 },
+    ], priceCzk: 1, payment: { mode: 'card-now' } };
+  const send = (body = data, authorization = 'Bearer test-secret') =>
+    request('/api/integration/web-bookings', { method: 'POST', authorization, body });
+  assert.equal((await send(data, 'Bearer wrong')).status, 403);
+  assert.equal((await send({ ...data, email: '' })).status, 400);
+  const booked = await send();
+  assert.equal(booked.status, 201);
+  const saved = await booked.json();
+  assert.deepEqual(await (await send()).json(), saved);
+  const row = (await (await request('/api/bookings', { cookie: owner })).json())[0];
+  assert.deepEqual([row.source, row.busyFrom, row.endAt, row.priceCzk, row.paymentMode],
+    ['web', addMinutes(pickupAt, -50), addMinutes(pickupAt, 140), null, null]);
+  assert.match(row.note, /guest@example\.cz/);
+  const conflict = await send({ ...data, requestId: 'web-other-request' });
+  assert.equal(conflict.status, 409);
+  const due = await request('/api/integration/due', { method: 'POST', authorization: 'Bearer test-secret', body: { driver: 'driver1' } });
+  assert.deepEqual((await due.json()).bookings, []);
+  assert.equal((await request('/api/cancel-booking', { method: 'POST', cookie: owner, body: { id: saved.id } })).status, 200);
+  assert.equal((await send({ ...data, requestId: 'web-after-cancel' })).status, 201);
+});
+
 test('telephone route calculation uses the saved base and protects driver identity, while times remain manually editable', async (t) => {
   const pickupAt = addMinutes(slotsOn(tomorrow())[0], 12 * 60);
   const routePlans = [

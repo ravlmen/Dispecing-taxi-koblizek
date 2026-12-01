@@ -88,7 +88,7 @@ function availabilityDescription(availability, shifts) {
 
 function bookingDescription(booking) {
   return `#${booking.id} · Vyzvednutí ${formatAt(booking.pickupAt)} · ${booking.pickup} → ${booking.destination} · ${booking.customer}, ${booking.phone}`
-    + (booking.source === 'phone' ? ` · Obsazení ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${booking.note ? ` · ${booking.note}` : ''}` : '')
+    + (['phone', 'web'].includes(booking.source) ? ` · Obsazení ${formatRange({ startAt: booking.busyFrom, endAt: booking.endAt })}${booking.note ? ` · ${booking.note}` : ''}` : '')
     + (booking.dropoffAt ? ` · Odjezd na přistavení ${formatAt(booking.busyFrom)}` : '')
     + (booking.dropoffAt ? ` · Odhad vysazení ${formatAt(booking.dropoffAt)} · Odhad návratu na základnu ${formatAt(booking.endAt)}` : '');
 }
@@ -99,11 +99,13 @@ function bookingSourceBadge(source) {
   badge.dataset.source = source;
   badge.textContent = source === 'app-demo' ? 'Aplikace · DEMO – nevyjíždět'
     : source === 'app' ? 'Aplikace'
-      : source === 'phone' ? 'Telefon · taxametr' : 'Rezervační kalendář';
+      : source === 'web' ? 'Web · taxametr / dohoda'
+        : source === 'phone' ? 'Telefon · taxametr' : 'Rezervační kalendář';
   return badge;
 }
 
-function originalBookingPrice({ priceCzk }) {
+function originalBookingPrice({ priceCzk, source }) {
+  if (source === 'web') return 'Dle taxametru / telefonické dohody';
   return priceCzk === null ? 'Nevypočítána' : `${priceCzk.toLocaleString('cs-CZ')} Kč`;
 }
 

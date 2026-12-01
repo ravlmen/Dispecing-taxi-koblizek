@@ -126,12 +126,12 @@ export function openStore(filename) {
   const availablePlanned = db.prepare(`SELECT EXISTS (${plannedEligible}) AS free`);
   const bookPlanned = db.prepare(`
     INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver,
-      end_at, busy_from, dropoff_at, price_czk, request_id, source, app_payload, payment, base_id, base_plans)
+      end_at, busy_from, dropoff_at, price_czk, request_id, source, app_payload, payment, base_id, base_plans, note)
     SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver,
       endAt, busyFrom, dropoffAt, :price, :requestId, :source, :appPayload,
       CASE WHEN json_extract(:payment, '$.state') = 'held'
         THEN json_set(:payment, '$.holdUntil', MIN(json_extract(:payment, '$.holdUntil'), busyFrom))
-        ELSE :payment END, baseId, :plans
+        ELSE :payment END, baseId, :plans, :note
     FROM (${plannedEligible}) WHERE true
     ON CONFLICT(request_id) DO NOTHING
     RETURNING id, busy_from AS busyFrom, end_at AS endAt, dropoff_at AS dropoffAt, base_id AS baseId
@@ -315,12 +315,12 @@ export function openStore(filename) {
     setBase: (driver, baseId) => setDriverBase.run(driver, baseId),
     availablePlanned: (plans, area, allowed, now, source) =>
       availablePlanned.get({ plans: JSON.stringify(plans), area, allowed, now, source }).free === 1,
-    bookPlanned: (data, plans, area, allowed, now, price, requestId, appPayload, payment, source) => write(() => {
+    bookPlanned: (data, plans, area, allowed, now, price, requestId, appPayload, payment, source, note = '') => write(() => {
       expireHolds.run(now);
       if (payment?.state === 'held' && activeHold.get(data.phone)) return null;
       if (source === 'app-demo' && payment && demoBlock.get(data.phone, payment.demoVersion)) return null;
       return bookPlanned.get({ ...data, plans: JSON.stringify(plans), area, allowed, now, price, requestId,
-        appPayload, payment: payment ? JSON.stringify(payment) : null, source });
+        appPayload, payment: payment ? JSON.stringify(payment) : null, source, note });
     }),
     available: (start, end, legacy, allowed = null, source = 'app') => available.get({ start, end, legacy, allowed, source }).free === 1,
     book: ({ customer, phone, pickup, destination, pickupAt }, start, end, now, legacy, price = null, requestId = null, dropoffAt = null,

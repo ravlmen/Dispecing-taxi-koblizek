@@ -28,6 +28,20 @@ V seznamu rezervací i v denním přehledu může majitel použít **Přesunout*
 
 ## Základny a plánování rezervací
 
+### Rezervace z prezentačního webu
+
+Hlavní aplikace může po samostatném SMS ověření neregistrovaného zákazníka zapisovat
+`POST /api/integration/web-bookings` se stejným tajným propojením jako ostatní rezervace.
+Požadavek vyžaduje obě základnové varianty trasy, oblast, kontaktní jméno, telefon,
+e-mail a přesný čas alespoň 120 minut předem. Volná kapacita a pořadí řidičů se
+kontrolují atomicky při zápisu. Tyto rezervace mají zdroj **Web · taxametr / dohoda**,
+žádnou pevnou cenu ani online platbu; e-mail je v detailu rezervace.
+Nezakládají účet ani jízdu s uzamčenou cenou v hlavní aplikaci. Řidič je vyřizuje
+podle kalendáře dispečinku stejně jako telefonické objednávky.
+Majitel je může zrušit nebo přesunout obvyklým způsobem. Pro zamezení dalších
+webových rezervací lze telefon zablokovat ve stávající majitelské správě blokací
+zákazníků v hlavní aplikaci; blokace se ověřuje i po SMS ověření před zápisem.
+
 V dispečinku jsou základny **Masarykovo náměstí 7, Třebechovice pod Orebem** a **Pohoří 235 u Dobrušky**. V části **Základny a oblasti řidičů** nastaví majitel každému řidiči výchozí základnu a jednu, obě nebo žádnou povolenou oblast pro nové automatické rezervace. Řidič může změnit pouze vlastní výchozí základnu, nikoli povolené oblasti. Bez základny a povolené oblasti se řidič nového automatického přidělování neúčastní. Nastavení se ukládá do SQLite nezávisle na účtech hlavní aplikace; pouhá změna nastavení nepřepisuje již přidělené rezervace.
 
 Oblast určí minimum ze čtyř silničních vzdáleností: každá základna → nástup a výstup → každá základna. Při shodě vyhrávají Třebechovice. U zákaznické aplikace se pro obě základny vypočte celý blok a dispečink v okamžiku zápisu atomicky vybere oprávněného řidiče s celou směnou bez kolize, podle uloženého pořadí. Řidič s povolenými oběma oblastmi vždy vyjíždí a vrací se do své vlastní základny. Oblast může majitel při ručním přidělení překročit, kontrolu směny a kolize nikoli. Cena zákazníka zůstává podle nabídky, nikoli podle dodatečné změny základny řidiče.

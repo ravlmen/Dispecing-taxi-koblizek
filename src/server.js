@@ -439,6 +439,7 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'POST /api/integration/reservation-payment':
         case 'POST /api/integration/customer-reservations':
         case 'POST /api/integration/availability':
+        case 'POST /api/integration/web-bookings':
         case 'POST /api/integration/bookings': {
           if (!integrationDigest || !timingSafeEqual(integrationDigest, codeHash(req.headers.authorization ?? ''))) {
             throw new HttpError(403, 'Propojení s rezervační aplikací není povolené.');
@@ -518,6 +519,32 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           const allowed = driverList(body.drivers);
           const planning = routePlans(body);
+          if (path.endsWith('/web-bookings')) {
+            checkPhone();
+            if (demo || !planning) throw new HttpError(400, 'Neplatný výpočet webové rezervace.');
+            const requestId = text(body.requestId, 'Identifikátor rezervace', 64);
+            const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
+            const previous = store.previous(requestId);
+            if (previous) {
+              if (previous.phone !== phone || previous.pickupAt !== pickupAt) {
+                throw new HttpError(409, 'Pro tento požadavek už existuje jiná rezervace.');
+              }
+              return send(res, 200, { id: previous.id, pickupAt });
+            }
+            bookingDay(localDay(pickupAt), currentTime);
+            if (!pickupAt.endsWith(':00.000Z') || pickupAt < addMinutes(currentTime, 120)) {
+              throw new HttpError(400, 'Rezervujte alespoň 120 minut předem, na celé minuty.');
+            }
+            const email = text(body.email, 'E-mail', 254);
+            if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Zadejte platný e-mail.');
+            const data = { pickupAt, phone, customer: text(body.customer, 'Jméno', 100),
+              pickup: text(body.pickup, 'Místo vyzvednutí', 200), destination: text(body.destination, 'Cíl', 200) };
+            const result = store.bookPlanned(data, planning.at(pickupAt), planning.area, allowed, currentTime,
+              null, requestId, null, null, 'web',
+              `E-mail: ${email} · Cena podle taxametru, případně individuálně dohodnutá telefonicky.`);
+            if (!result) throw new HttpError(409, 'Na tento čas už není volný řidič.');
+            return send(res, 201, { id: result.id, pickupAt });
+          }
           const approach = routeMinutes(body.approachMinutes, 0);
           const ride = routeMinutes(body.rideMinutes, 1);
           const returnMinutes = routeMinutes(body.returnMinutes, 0);
