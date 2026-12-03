@@ -74,7 +74,7 @@
           <button type="button" id="driver-shifts-tab" aria-controls="driver-shifts-panel" aria-pressed="false"><strong>Zadávání směn</strong><small>Dostupnost a správa vlastních směn</small></button>
         </div>
         <h2 id="driver-calendar-heading">Přehled jízd v kalendáři</h2>
-        <p>Vidíte své směny a přidělené jízdy. Přehled všech řidičů má jen majitel. Časy zadávejte v českém časovém pásmu.</p>
+        <p>V měsíci rychle uvidíte dny se svou směnou a v přehledu jízd také počty rezervací. Kliknutím na den otevřete podrobnosti. Dostupnost upravíte v záložce Zadávání směn. Časy zadávejte v českém časovém pásmu.</p>
         <details class="owner-workspace-card">
           <summary>Moje základna a přidělené oblasti</summary>
           <p>Výjezd i návrat se počítá z vaší základny. Povolené oblasti pro automatické rezervace určuje majitel.</p>
@@ -186,7 +186,7 @@
             <h2 id="owner-calendar-overview-title">Podrobný kalendář směn zaměstnanců</h2>
             <button type="button" class="secondary" id="refresh-owner-calendar">Obnovit kalendář</button>
           </div>
-          <p>Vyberte den, týden nebo měsíc. Kliknutím na den otevřete hodinový přehled směn a rezervací. Zelený blok směny lze rozkliknout a upravit.</p>
+          <p>V měsíci vidíte jen dny se službou a počty rezervací. Kliknutím na den se zobrazí směny jednotlivých řidičů a jejich rezervace; konkrétní směnu lze upravit.</p>
           <div class="account calendar-controls">
             <label>Den přehledu <input type="date" id="owner-day"></label>
             <label>Filtrovat podle řidiče <select id="owner-driver"><option value="">Všichni řidiči</option></select></label>
@@ -195,10 +195,10 @@
           <p class="message" id="owner-calendar-status" role="status"></p>
           <p class="message" id="cancel-booking-result" role="status"></p>
           <details id="owner-day-reservations" class="owner-day-reservations">
-            <summary id="owner-day-reservations-title">Rezervace vybraného dne</summary>
+            <summary id="owner-day-reservations-title">Kliknutím na den zobrazíte jeho směny a rezervace</summary>
             <div id="owner-day-reservations-content" class="day-reservations-content"></div>
+            <div id="owner-calendar"></div>
           </details>
-          <div id="owner-calendar"></div>
         </section>
         <details class="owner-workspace-card" id="owner-phone">
           <summary>Zapsat telefonickou rezervaci</summary>

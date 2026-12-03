@@ -71,7 +71,12 @@ function bindPeriodDrag(grid, move) {
 
 export function createShiftCalendar(root, {
   input, load, selectedDriver = () => '', onDrivers, onError, dayDetails,
-  showBookings = () => Boolean(dayDetails), onEditDay,
+  showBookings = () => Boolean(dayDetails), onEditDay, compactMonth = false,
+  compactMonthLabel = 'Počet řidičů ve službě',
+  compactShiftMarker = ({ count, names: driverNames, filtered }) => ({
+    text: filtered ? '✓' : `${count}×`,
+    title: filtered ? `Ve směně: ${driverNames[0]}` : `Ve směně: ${driverNames.join(', ')}`,
+  }),
 }) {
   let view = 'month';
   let version = 0;
@@ -84,8 +89,14 @@ export function createShiftCalendar(root, {
   status.setAttribute('role', 'status');
   const grid = element('div', '', 'shift-calendar-grid');
   const legend = element('div', '', 'shift-calendar-legend');
-  legend.append(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
-    element('span', 'Bez směny', 'shift-chip shift-empty'));
+  let shiftLegend;
+  if (compactMonth) {
+    shiftLegend = element('span', compactMonthLabel, 'shift-calendar-shift-marker');
+    legend.append(shiftLegend);
+  } else {
+    legend.append(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
+      element('span', 'Bez směny', 'shift-chip shift-empty'));
+  }
   const bookingLegend = element('span', 'Rezervace · počet vyzvednutí', 'shift-calendar-bookings');
   legend.append(bookingLegend);
   bookingLegend.hidden = !showBookings();
@@ -130,6 +141,7 @@ export function createShiftCalendar(root, {
   function render() {
     const withBookings = showBookings();
     bookingLegend.hidden = !withBookings;
+    if (shiftLegend) shiftLegend.textContent = view === 'month' ? compactMonthLabel : 'Směna';
     if (!result) return;
     const { start, end, shifts, daysOff, drivers, bookingDays } = result;
     const driver = selectedDriver();
@@ -172,23 +184,41 @@ export function createShiftCalendar(root, {
       }
       const dayStart = pragueInstants(`${day}T00:00`)[0];
       const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
-      const entries = shifts.filter((shift) => (!driver || shift.driver === driver) &&
-        shift.startAt < dayEnd && shift.endAt > dayStart).map(({ driver, startAt, endAt }) => {
+      const dayShifts = shifts.filter((shift) => (!driver || shift.driver === driver) &&
+        shift.startAt < dayEnd && shift.endAt > dayStart);
+      const compact = compactMonth && view === 'month';
+      const entries = compact ? [] : dayShifts.map(({ driver, startAt, endAt }) => {
         const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
         const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
         return element('li', label(driver, `${from}–${to}`), 'shift-chip');
       });
-      for (const off of daysOff) {
-        if (off.day === day && (!driver || off.driver === driver)) {
+      const dayOffs = daysOff.filter((off) => off.day === day && (!driver || off.driver === driver));
+      if (!compact) {
+        for (const off of dayOffs) {
           entries.push(element('li', label(off.driver, 'Celý den nemůže'), 'shift-chip shift-off'));
         }
       }
-      if (!entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
+      if (!compact && !entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
       const list = element('ul', '', 'shift-calendar-entries');
-      const limit = view === 'month' ? 3 : entries.length;
-      list.append(...entries.slice(0, limit));
-      if (entries.length > limit) {
-        list.append(element('li', `+ další ${entries.length - limit}`, 'shift-calendar-more'));
+      if (compact) {
+        list.classList.add('shift-calendar-entries-compact');
+        const driversOnShift = new Set(dayShifts.map(({ driver }) => driver));
+        if (driversOnShift.size) {
+          const namesOnShift = [...driversOnShift].map((username) => names.get(username) ?? username);
+          const markerInfo = compactShiftMarker({ count: driversOnShift.size, names: namesOnShift, filtered: Boolean(driver) });
+          const marker = element('li', markerInfo.text, 'shift-calendar-shift-marker');
+          marker.title = markerInfo.title;
+          marker.setAttribute('aria-label', marker.title);
+          list.append(marker);
+        } else if (driver && dayOffs.length) {
+          list.append(element('li', 'Volno', 'shift-calendar-day-off-marker'));
+        }
+      } else {
+        const limit = view === 'month' ? 3 : entries.length;
+        list.append(...entries.slice(0, limit));
+        if (entries.length > limit) {
+          list.append(element('li', `+ další ${entries.length - limit}`, 'shift-calendar-more'));
+        }
       }
       list.id = `${root.id}-entries-${day}`;
       dayButton.setAttribute('aria-describedby', list.id);

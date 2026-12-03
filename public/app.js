@@ -55,6 +55,9 @@ const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay, load: (from, to) => overview('driver', from, to),
   dayDetails: driverDayReservations,
   showBookings: () => driverWorkspace === 'rides',
+  compactMonth: true,
+  compactMonthLabel: 'Moje směna',
+  compactShiftMarker: () => ({ text: '✓', title: 'Mám naplánovanou směnu' }),
   onEditDay: (day) => void openDayAvailability(day),
   onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
 });
@@ -62,6 +65,7 @@ const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
   input: ownerDay, load: (from, to) => overview('owner', from, to),
   dayDetails: ownerDayReservations,
   selectedDriver: () => ownerDriver.value,
+  compactMonth: true,
   onDrivers(drivers) {
     overviewDrivers = drivers;
     syncOwnerDriverOptions();
@@ -158,7 +162,16 @@ function renderOwnerDayReservations(calendar) {
   ];
   const shifts = calendar.drivers.flatMap(({ username, name, shifts }) =>
     shifts.map((shift) => ({ ...shift, driver: username, name })));
-  renderDayReservations(calendar.date, entries, shifts, ownerDayReservationsTitle, ownerDayReservationsContent, true);
+  const timeline = document.createElement('details');
+  timeline.className = 'owner-day-timeline';
+  const summary = document.createElement('summary');
+  summary.textContent = 'Hodinová osa dne';
+  const content = document.createElement('div');
+  timeline.append(summary, content);
+  renderDayReservations(calendar.date, entries, shifts, summary, content, true);
+  summary.textContent = 'Hodinová osa dne';
+  ownerDayReservationsTitle.textContent = `Detail dne · ${ownerDayFormat.format(new Date(`${calendar.date}T12:00:00Z`))}`;
+  ownerDayReservationsContent.replaceChildren(timeline);
 }
 
 function openPhoneBooking(at) {
@@ -504,12 +517,16 @@ function renderOwnerCalendar() {
     section.className = 'calendar-driver';
     const heading = document.createElement('h3');
     heading.textContent = driver.name;
-    const availability = document.createElement('p');
-    availability.textContent = `Zadaná dostupnost: ${availabilityDescription(driver.availability, driver.shifts)}`;
-    section.append(heading, availability);
-    calendarList(section, 'Směny', driver.shifts.map(formatRange), 'Na tento den nemá zadanou směnu.');
-    calendarList(section, 'Volno ve směně', driver.free.map(formatRange), 'Žádný volný úsek ve směně.');
-    calendarList(section, 'Přidělené rezervace', driver.bookings.map(ownerBookingItem), 'Žádné přidělené rezervace.');
+    section.append(heading);
+    calendarList(section, `Směny · ${driver.shifts.length}`, driver.shifts.map((shift) => {
+      const item = listItem(formatRange(shift));
+      if (Date.parse(shift.startAt) > Date.now()) {
+        const edit = calendarAction('Upravit směnu', () => editOwnerShift({ ...shift, driver: driver.username, name: driver.name }));
+        item.append(' ', edit);
+      }
+      return item;
+    }), 'Žádná směna.');
+    calendarList(section, `Rezervace · ${driver.bookings.length}`, driver.bookings.map(ownerBookingItem), 'Žádná přidělená rezervace.');
     root.append(section);
   }
   if (!selected && ownerCalendar.unassigned.length) {
@@ -517,8 +534,8 @@ function renderOwnerCalendar() {
   }
   const onShift = drivers.filter(({ shifts }) => shifts.length).length;
   const total = drivers.reduce((count, { bookings }) => count + bookings.length, 0);
-  message('owner-calendar-status', `Řidiči se směnou: ${onShift} · Přidělené rezervace: ${total}`
-    + (selected ? '' : ` · Nepřidělené rezervace: ${ownerCalendar.unassigned.length}`));
+  message('owner-calendar-status', `Ve službě: ${onShift} řidičů · Rezervace: ${total}`
+    + (selected ? '' : ` · Nepřidělené: ${ownerCalendar.unassigned.length}`));
 }
 
 function syncOwnerDriverOptions() {
