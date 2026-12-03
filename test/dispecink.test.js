@@ -61,6 +61,7 @@ test('driver base is self-editable but service areas are owner-only and persist 
     await close();
     await rm(directory, { recursive: true, force: true });
   });
+
   const owner = await login('owner');
   const driver = await login('driver1');
   const save = (cookie, body) => request('/api/driver-planning', { method: 'PUT', cookie, body });
@@ -78,6 +79,45 @@ test('driver base is self-editable but service areas are owner-only and persist 
   reopened = await listen(t, file);
   const again = await reopened.login('driver1');
   assert.deepEqual((await (await reopened.request('/api/driver-planning', { cookie: again })).json()).drivers, own);
+});
+
+test('owner can add future shifts for active drivers but drivers cannot use owner shift assignment', async (t) => {
+  const { request, login } = await listen(t);
+  const owner = await login('owner');
+  const driver = await login('driver1');
+  const startAt = future(48);
+  const endAt = future(56);
+  const add = (cookie, body) => request('/api/owner-shifts', { method: 'POST', cookie, body });
+
+  assert.equal((await request('/api/owner-shifts', { method: 'POST', body: { driver: 'driver1', startAt, endAt } })).status, 401);
+  assert.equal((await add(driver, { driver: 'driver1', startAt, endAt })).status, 403);
+  assert.equal((await add(owner, { driver: 'missing', startAt, endAt })).status, 400);
+  assert.equal((await add(owner, { driver: 'driver1', startAt: 'invalid', endAt })).status, 400);
+  assert.equal((await add(owner, { driver: 'driver1', startAt: endAt, endAt: startAt })).status, 400);
+  const created = await add(owner, { driver: 'driver1', startAt, endAt });
+  assert.equal(created.status, 201);
+  const original = await created.json();
+  assert.deepEqual(original, { id: 1, startAt, endAt });
+
+  const pickupAt = future(52);
+  assert.equal((await request('/api/phone-bookings', { method: 'POST', cookie: owner, body: {
+    ...booking(pickupAt), driver: 'driver1', startAt: future(51), endAt: future(53),
+  } })).status, 201);
+
+  const replace = (body) => request('/api/owner-shifts', { method: 'PUT', cookie: owner, body: { id: 1, ...body } });
+  const adjustedStart = future(50);
+  assert.equal((await replace({ driver: 'driver1', startAt: adjustedStart, endAt })).status, 200);
+  assert.equal((await replace({ driver: 'driver1', startAt: future(52), endAt })).status, 409);
+  assert.equal((await replace({ driver: 'driver2', startAt, endAt })).status, 409);
+  assert.equal((await add(owner, { driver: 'driver1', startAt: future(52), endAt: future(60) })).status, 409);
+
+  const date = localDay(startAt);
+  const calendar = await request(`/api/owner-calendar?date=${date}`, { cookie: owner }).then((response) => response.json());
+  const shifts = calendar.drivers.find(({ username }) => username === 'driver1').shifts;
+  assert.equal(shifts.length, 1);
+  assert.equal(shifts[0].id, original.id);
+  assert.equal(shifts[0].startAt, adjustedStart);
+  assert.equal(shifts[0].endAt, endAt);
 });
 
 test('planned assignments enforce areas and own-base coverage at booking time, keeping DEMO isolated', async (t) => {

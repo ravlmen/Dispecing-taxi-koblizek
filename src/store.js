@@ -241,6 +241,25 @@ export function openStore(filename) {
     )
     RETURNING id, start_at AS startAt, end_at AS endAt
   `);
+  const ownerShift = db.prepare('SELECT id, driver, start_at AS startAt, end_at AS endAt FROM shifts WHERE id = ?');
+  const overlappingOwnerShift = db.prepare(`
+    SELECT 1 FROM shifts WHERE driver = ? AND id <> ? AND start_at < ? AND end_at > ? LIMIT 1
+  `);
+  const updateOwnerShift = db.prepare(`
+    UPDATE shifts SET driver = ?, start_at = ?, end_at = ?
+    WHERE id = ? AND start_at > ?
+    RETURNING id, driver, start_at AS startAt, end_at AS endAt
+  `);
+  const shiftBookingWithoutCoverage = db.prepare(`
+    SELECT b.id FROM bookings AS b
+    WHERE b.driver = ? AND b.source <> 'app-demo' AND b.cancelled_at IS NULL
+      AND COALESCE(b.busy_from, b.pickup_at) >= ? AND b.end_at <= ?
+      AND NOT EXISTS (
+        SELECT 1 FROM shifts AS s WHERE s.driver = b.driver
+          AND s.start_at <= COALESCE(b.busy_from, b.pickup_at) AND s.end_at >= b.end_at
+      )
+    LIMIT 1
+  `);
   const touchingShifts = db.prepare(`
     SELECT id, start_at AS startAt, end_at AS endAt
     FROM shifts WHERE driver = ? AND start_at <= ? AND end_at >= ?
@@ -402,6 +421,19 @@ export function openStore(filename) {
       const shift = addShift.get(driver, start, end, driver, end, start);
       if (shift) clearAvailability.run(driver, end, start);
       return shift;
+    }),
+    replaceOwnerShift: (id, driver, start, end, now) => write(() => {
+      const current = ownerShift.get(id);
+      if (!current || current.startAt <= now) return { status: 'missing' };
+      if (overlappingOwnerShift.get(driver, id, end, start)) return { status: 'overlap' };
+      const shift = updateOwnerShift.get(driver, start, end, id, now);
+      if (!shift) return { status: 'missing' };
+      if (shiftBookingWithoutCoverage.get(current.driver, current.startAt, current.endAt)) {
+        return false;
+      }
+      clearAvailability.run(current.driver, current.endAt, current.startAt);
+      clearAvailability.run(driver, end, start);
+      return { shift };
     }),
     replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }) {
       return write(() => {

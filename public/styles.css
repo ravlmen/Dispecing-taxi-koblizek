@@ -95,7 +95,7 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
   margin-bottom: 1.25rem;
 }
 .owner-workspace-nav #managed-staff { display: contents; }
-.owner-workspace-nav a, .driver-workspace-nav button {
+.owner-workspace-nav a, .owner-workspace-nav button, .driver-workspace-nav button {
   display: grid;
   gap: .2rem;
   padding: .8rem 1rem;
@@ -103,10 +103,10 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
   color: var(--dispatch-ink);
   border: 1px solid var(--dispatch-border);
   border-radius: .75rem;
+  text-align: start;
 }
-.owner-workspace-nav a:hover, .driver-workspace-nav button:hover { border-color: #8294a7; }
-.owner-workspace-nav a[aria-current="page"], .driver-workspace-nav button[aria-pressed="true"] { background: var(--dispatch-yellow); border-color: #906500; }
-.driver-workspace-nav button { text-align: start; }
+.owner-workspace-nav a:hover, .owner-workspace-nav button:hover, .driver-workspace-nav button:hover { border-color: #8294a7; }
+.owner-workspace-nav a[aria-current="page"], .owner-workspace-nav button[aria-pressed="true"], .driver-workspace-nav button[aria-pressed="true"] { background: var(--dispatch-yellow); border-color: #906500; }
 .owner-workspace-nav small { color: #40434a; font-weight: 500; }
 .owner-workspace-card {
   min-width: 0;

@@ -873,6 +873,46 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (!shift) throw new HttpError(409, 'Směna se překrývá s již naplánovanou směnou.');
           return send(res, 201, shift);
         }
+        case 'POST /api/owner-shifts': {
+          requireRole(user, 'owner');
+          const body = await readJson(req);
+          const driver = text(body.driver, 'Řidič', 48);
+          if (!(await activeDrivers()).some(({ username }) => username === driver)) {
+            throw new HttpError(400, 'Vyberte platného řidiče.');
+          }
+          const start = timestamp(body.startAt, 'Začátek směny');
+          const end = timestamp(body.endAt, 'Konec směny');
+          if (start <= clock() || end <= start) {
+            throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
+          }
+          const shift = store.addShift(driver, start, end);
+          if (!shift) throw new HttpError(409, 'Směna se překrývá s již naplánovanou směnou.');
+          return send(res, 201, shift);
+        }
+        case 'PUT /api/owner-shifts': {
+          requireRole(user, 'owner');
+          const body = await readJson(req);
+          if (!Number.isSafeInteger(body.id) || body.id < 1) throw new HttpError(400, 'Vyberte platnou směnu.');
+          const driver = text(body.driver, 'Řidič', 48);
+          if (!(await activeDrivers()).some(({ username }) => username === driver)) {
+            throw new HttpError(400, 'Vyberte platného řidiče.');
+          }
+          const start = timestamp(body.startAt, 'Začátek směny');
+          const end = timestamp(body.endAt, 'Konec směny');
+          if (start <= clock() || end <= start) {
+            throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
+          }
+          const result = store.replaceOwnerShift(body.id, driver, start, end, clock());
+          if (result.shift) return send(res, 200, result.shift);
+          if (result === false) {
+            throw new HttpError(409, 'Směnu nelze zkrátit ani převést: zaměstnanec by přišel o pokrytí přidělené rezervace.');
+          }
+          const errors = {
+            missing: 'Budoucí směna nebyla nalezena. Obnovte kalendář.',
+            overlap: 'U tohoto řidiče se upravená směna překrývá s jinou směnou.',
+          };
+          throw new HttpError(result.status === 'missing' ? 404 : 409, errors[result.status]);
+        }
         default: {
           const match = route.match(/^DELETE \/api\/shifts\/([1-9]\d*)$/);
           if (match) {
