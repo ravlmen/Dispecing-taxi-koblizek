@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopyDays, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { openStore } from './store.js';
 import { createStaffClient } from './staff.js';
-import { dispatchBases } from '../public/dispatch-bases.js';
+import { dispatchBases } from './dispatch-bases.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],

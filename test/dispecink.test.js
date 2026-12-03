@@ -71,6 +71,9 @@ test('driver base is self-editable but service areas are owner-only and persist 
   assert.equal((await save(owner, { driver: 'driver1', baseId: 'trebechovice', areas: ['pohori', 'trebechovice'] })).status, 204);
   assert.equal((await save(driver, { baseId: 'invalid' })).status, 400);
   assert.equal((await save(driver, { baseId: 'pohori' })).status, 204);
+  const bases = (await (await request('/api/driver-planning', { cookie: owner })).json()).bases;
+  assert.equal(bases[0].address, 'Masarykovo náměstí 7, Třebechovice pod Orebem');
+  assert.equal(bases[1].address, 'Pohoří 235, Pohoří u Dobrušky');
   const own = (await (await request('/api/driver-planning', { cookie: driver })).json()).drivers;
   assert.deepEqual(own, [{ username: 'driver1', name: 'Driver 1', baseId: 'pohori', areas: ['pohori', 'trebechovice'] }]);
   assert.equal((await save(owner, { driver: 'missing', baseId: 'pohori', areas: [] })).status, 400);
@@ -79,6 +82,16 @@ test('driver base is self-editable but service areas are owner-only and persist 
   reopened = await listen(t, file);
   const again = await reopened.login('driver1');
   assert.deepEqual((await (await reopened.request('/api/driver-planning', { cookie: again })).json()).drivers, own);
+});
+
+test('public dispatcher assets expose area names but not precise base addresses', async (t) => {
+  const { request } = await listen(t);
+  const response = await request('/dispatch-bases.js');
+  assert.equal(response.status, 200);
+  const script = await response.text();
+  assert.match(script, /Třebechovice pod Orebem/);
+  assert.match(script, /Pohoří u Dobrušky/);
+  assert.doesNotMatch(script, /Masarykovo náměstí 7|Pohoří 235/);
 });
 
 test('owner can add future shifts for active drivers but drivers cannot use owner shift assignment', async (t) => {
