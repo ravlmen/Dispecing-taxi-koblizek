@@ -783,6 +783,8 @@ test('only the owner can cancel an upcoming reservation and free its calendar sl
   assert.equal((await cancel(owner)).status, 200);
   assert.equal((await cancel(owner)).status, 200);
   assert.deepEqual(await counts(), {});
+  const ownerOverview = await (await request(`/api/owner-calendar-overview?from=${date}&to=${shiftDay(date)}`, { cookie: owner })).json();
+  assert.deepEqual(ownerOverview.bookings, []);
   assert.deepEqual(await driverCounts(driver), {});
   const day = await (await request(`/api/driver-calendar?date=${date}`, { cookie: driver })).json();
   assert.deepEqual(day.bookings, []);
@@ -814,6 +816,13 @@ test('phone reservations crossing midnight are returned on both days for the own
     assert.deepEqual(assigned.bookings.map((row) => [row.id, row.pickupAt, row.endAt]), [[id, pickupAt, endAt]]);
     assert.deepEqual((await readDay('driver', driver, day)).bookings.map((row) => row.id), [id]);
     assert.deepEqual((await readDay('driver', other, day)).bookings, []);
+    const path = `/api/owner-calendar-overview?from=${day}&to=${shiftDay(day)}`;
+    assert.equal((await request(path, { cookie: driver })).status, 403);
+    const overview = await (await request(path, { cookie: owner })).json();
+    assert.deepEqual(overview.bookings.map((row) => [row.id, row.pickupAt, row.driver, row.source]),
+      [[id, pickupAt, 'driver1', 'phone']]);
+    const driverOverview = await (await request(`/api/driver-calendar-overview?from=${day}&to=${shiftDay(day)}`, { cookie: driver })).json();
+    assert.equal('bookings' in driverOverview, false);
   }
 });
 

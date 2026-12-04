@@ -160,7 +160,7 @@
         <p class="dispatch-eyebrow">Majitelský přehled</p>
         <nav class="owner-workspace-nav" aria-label="Majitelský dispečink">
           <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="true"><strong>Směny a rezervace</strong><small>Zadávání směn a objednávky</small></button>
-          <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="false"><strong>Kalendář zaměstnanců</strong><small>Denní, týdenní a měsíční přehled</small></button>
+          <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="false"><strong>Kalendář rezervací a směn</strong><small>Denní, týdenní a měsíční přehled</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
@@ -183,15 +183,22 @@
         </section>
         <section id="owner-calendar-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-overview-title" hidden>
           <div class="account">
-            <h2 id="owner-calendar-overview-title">Podrobný kalendář směn zaměstnanců</h2>
+            <h2 id="owner-calendar-overview-title">Kalendář rezervací a směn</h2>
             <button type="button" class="secondary" id="refresh-owner-calendar">Obnovit kalendář</button>
           </div>
-          <p>V měsíci vidíte jen dny se službou a počty rezervací. Kliknutím na den se zobrazí směny jednotlivých řidičů a jejich rezervace; konkrétní směnu lze upravit.</p>
+          <p>V měsíci vidíte čas, řidiče a trasu rezervací. Kliknutím na den otevřete podrobnosti; v týdenním a denním pohledu jsou rezervace také na časové ose.</p>
           <div class="account calendar-controls">
             <label>Den přehledu <input type="date" id="owner-day"></label>
             <label>Filtrovat podle řidiče <select id="owner-driver"><option value="">Všichni řidiči</option></select></label>
+            <label>Zdroj rezervace <select id="owner-source">
+              <option value="">Všechny zdroje</option><option value="app">Aplikace včetně DEMO</option>
+              <option value="app-demo">Pouze DEMO</option><option value="web">Web</option>
+              <option value="phone">Telefon</option><option value="calendar">Rezervační kalendář</option>
+            </select></label>
+            <label class="calendar-shift-toggle"><input type="checkbox" id="owner-show-shifts" checked> Zobrazit směny</label>
           </div>
           <section id="owner-shift-overview" aria-label="Vizuální přehled směn a rezervací"></section>
+          <section id="owner-period-timelines" aria-label="Časové osy rezervací" tabindex="0"></section>
           <p class="message" id="owner-calendar-status" role="status"></p>
           <p class="message" id="cancel-booking-result" role="status"></p>
           <details id="owner-day-reservations" class="owner-day-reservations">

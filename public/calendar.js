@@ -14,6 +14,11 @@ export const stepMinutes = 30;
 export const bookingDays = 90;
 export const maxShiftCopyDays = 31;
 
+export function filterOwnerBookings(bookings, driver, source) {
+  return bookings.filter((booking) => (!driver || booking.driver === driver)
+    && (!source || booking.source === source || (source === 'app' && booking.source === 'app-demo')));
+}
+
 export function availabilityFromShifts(shifts, start, end) {
   if (shifts.some(({ startAt, endAt }) => startAt <= start && endAt >= end)) {
     return { mode: 'all-day', ranges: [] };

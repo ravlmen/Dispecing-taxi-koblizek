@@ -1,9 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants } from '../public/calendar.js';
+import { filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants } from '../public/calendar.js';
 
 const booking = (id, from, to) => ({
   booking: { id, busyFrom: pragueInstants(from)[0], endAt: pragueInstants(to)[0] },
+});
+
+test('owner filters reservations by driver and source without losing unassigned or DEMO bookings', () => {
+  const rows = [
+    { id: 1, driver: 'driver1', source: 'app' },
+    { id: 2, driver: 'driver1', source: 'app-demo' },
+    { id: 3, driver: 'driver2', source: 'phone' },
+    { id: 4, driver: null, source: 'web' },
+  ];
+  const ids = (driver, source) => filterOwnerBookings(rows, driver, source).map(({ id }) => id);
+  assert.deepEqual(ids('', ''), [1, 2, 3, 4]);
+  assert.deepEqual(ids('driver1', 'app'), [1, 2]);
+  assert.deepEqual(ids('', 'app-demo'), [2]);
+  assert.deepEqual(ids('', 'web'), [4]);
+  assert.deepEqual(ids('driver2', 'app'), []);
 });
 
 test('one continuous booking block starts and ends at the exact minutes across hours', () => {

@@ -72,6 +72,7 @@ function bindPeriodDrag(grid, move) {
 export function createShiftCalendar(root, {
   input, load, selectedDriver = () => '', onDrivers, onError, dayDetails,
   showBookings = () => Boolean(dayDetails), onEditDay, compactMonth = false,
+  bookingItems, showShifts = () => true, onPeriod,
   compactMonthLabel = 'Počet řidičů ve službě',
   compactShiftMarker = ({ count, names: driverNames, filtered }) => ({
     text: filtered ? '✓' : `${count}×`,
@@ -140,12 +141,15 @@ export function createShiftCalendar(root, {
 
   function render() {
     const withBookings = showBookings();
+    const withShifts = showShifts();
     bookingLegend.hidden = !withBookings;
+    if (shiftLegend) shiftLegend.hidden = !withShifts;
     if (shiftLegend) shiftLegend.textContent = view === 'month' ? compactMonthLabel : 'Směna';
     if (!result) return;
     const { start, end, shifts, daysOff, drivers, bookingDays } = result;
     const driver = selectedDriver();
     const names = new Map(drivers.map(({ username, name }) => [username, name]));
+    const periodBookings = withBookings && bookingItems ? bookingItems(result.bookings ?? []) : null;
     const label = (username, text) => onDrivers && !driver ? `${names.get(username)} · ${text}` : text;
     const today = localDay(Date.now());
     const hasFocus = grid.contains(document.activeElement);
@@ -160,7 +164,8 @@ export function createShiftCalendar(root, {
     for (let day = start; day < end; day = shiftDay(day)) {
       const cell = element('div', '', 'shift-calendar-cell');
       const selected = day === input.value;
-      const bookings = withBookings ? bookingDays?.[day] ?? 0 : 0;
+      const pickupBookings = periodBookings?.filter(({ pickupAt }) => localDay(pickupAt) === day);
+      const bookings = pickupBookings ? pickupBookings.length : withBookings ? bookingDays?.[day] ?? 0 : 0;
       const dayLabel = dayFormat.format(utcDate(day));
       const dayButton = button(view === 'month' ? String(utcDate(day).getUTCDate()) : dayFormat.format(utcDate(day)),
         bookings ? `${dayLabel} · Rezervace: ${bookings}` : dayLabel);
@@ -184,21 +189,21 @@ export function createShiftCalendar(root, {
       }
       const dayStart = pragueInstants(`${day}T00:00`)[0];
       const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
-      const dayShifts = shifts.filter((shift) => (!driver || shift.driver === driver) &&
-        shift.startAt < dayEnd && shift.endAt > dayStart);
+      const dayShifts = withShifts ? shifts.filter((shift) => (!driver || shift.driver === driver) &&
+        shift.startAt < dayEnd && shift.endAt > dayStart) : [];
       const compact = compactMonth && view === 'month';
       const entries = compact ? [] : dayShifts.map(({ driver, startAt, endAt }) => {
         const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
         const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
         return element('li', label(driver, `${from}–${to}`), 'shift-chip');
       });
-      const dayOffs = daysOff.filter((off) => off.day === day && (!driver || off.driver === driver));
-      if (!compact) {
+      const dayOffs = withShifts ? daysOff.filter((off) => off.day === day && (!driver || off.driver === driver)) : [];
+      if (!compact && withShifts) {
         for (const off of dayOffs) {
           entries.push(element('li', label(off.driver, 'Celý den nemůže'), 'shift-chip shift-off'));
         }
       }
-      if (!compact && !entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
+      if (!compact && withShifts && !entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
       const list = element('ul', '', 'shift-calendar-entries');
       if (compact) {
         list.classList.add('shift-calendar-entries-compact');
@@ -220,6 +225,22 @@ export function createShiftCalendar(root, {
           list.append(element('li', `+ další ${entries.length - limit}`, 'shift-calendar-more'));
         }
       }
+      if (pickupBookings?.length) {
+        const container = element('li', '', 'shift-calendar-reservation-container');
+        const reservations = element('ul', '', 'shift-calendar-reservations');
+        for (const [index, booking] of pickupBookings.slice(0, 3).entries()) {
+          const name = booking.driver ? names.get(booking.driver) ?? booking.driver : 'Nepřiděleno';
+          const text = `${localMinute(booking.pickupAt).slice(-5)} · ${name} · ${booking.pickup} → ${booking.destination}`
+            + (booking.source === 'app-demo' ? ' · DEMO' : '');
+          const item = element('li', text, `shift-calendar-reservation shift-calendar-reservation-${index + 1}`);
+          item.title = text;
+          reservations.append(item);
+        }
+        if (pickupBookings.length > 3) reservations.append(element('li', `+ další ${pickupBookings.length - 3}`, 'shift-calendar-more shift-calendar-more-desktop'));
+        if (pickupBookings.length > 1) reservations.append(element('li', `+ další ${pickupBookings.length - 1}`, 'shift-calendar-more shift-calendar-more-mobile'));
+        container.append(reservations);
+        list.append(container);
+      }
       list.id = `${root.id}-entries-${day}`;
       dayButton.setAttribute('aria-describedby', list.id);
       cell.append(dayButton);
@@ -233,6 +254,7 @@ export function createShiftCalendar(root, {
       grid.append(cell);
     }
     if (hasFocus) activeButton?.focus();
+    onPeriod?.({ view, start, end, bookings: periodBookings ?? [], shifts, drivers });
   }
 
   async function refresh() {
@@ -243,6 +265,7 @@ export function createShiftCalendar(root, {
       status.textContent = 'Vyberte den.';
       grid.replaceChildren();
       result = null;
+      onPeriod?.(null);
       return;
     }
     const { start, end } = calendarPeriod(input.value, view);
@@ -256,6 +279,7 @@ export function createShiftCalendar(root, {
     else {
       result = null;
       grid.replaceChildren();
+      onPeriod?.(null);
     }
     try {
       const data = await load(start, end);
@@ -268,6 +292,7 @@ export function createShiftCalendar(root, {
       if (request !== version) return;
       result = null;
       grid.replaceChildren();
+      onPeriod?.(null);
       status.textContent = error.message;
       status.classList.add('error');
       onError(error);
@@ -281,6 +306,7 @@ export function createShiftCalendar(root, {
       result = null;
       title.textContent = status.textContent = '';
       grid.replaceChildren();
+      onPeriod?.(null);
     },
   };
 }

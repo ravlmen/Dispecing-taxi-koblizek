@@ -763,10 +763,11 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           const overview = store.calendarOverview(from, to, dayBounds(from).start, dayBounds(to).start,
             owner ? null : user.username);
+          if (owner) overview.bookings = store.calendarBookings(dayBounds(from).start, dayBounds(to).start);
           const drivers = owner ? await activeDrivers() : [{ username: user.username, name: user.name }];
           const names = new Map(drivers.map(({ username, name }) => [username, name]));
-          for (const { driver } of [...overview.shifts, ...overview.daysOff]) {
-            if (!names.has(driver)) names.set(driver, driver);
+          for (const { driver } of [...overview.shifts, ...overview.daysOff, ...(overview.bookings ?? [])]) {
+            if (driver && !names.has(driver)) names.set(driver, driver);
           }
           return send(res, 200, {
             ...overview, drivers: [...names].map(([username, name]) => ({ username, name })),
