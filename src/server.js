@@ -330,7 +330,8 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
           const settings = new Map(store.planning().map((entry) => [entry.driver, entry]));
           const drivers = user.role === 'owner' ? await activeDrivers() : [{ username: user.username, name: user.name }];
-          return send(res, 200, { bases: dispatchBases, drivers: drivers.map(({ username, name }) => ({
+          return send(res, 200, { bases: dispatchBases, drivers: drivers.map(({ id, username, name }) => ({
+            ...(user.role === 'owner' && id ? { employeeId: id } : {}),
             username, name, baseId: settings.get(username)?.baseId ?? null, areas: settings.get(username)?.areas ?? [],
           })) });
         }
@@ -343,11 +344,23 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           if (!(await activeDrivers()).some(({ username }) => username === driver)) throw new HttpError(400, 'Vyberte platného řidiče.');
           const base = baseId(body.baseId);
-          if (user.role === 'owner') {
+          if (user.role === 'owner' && body.areas !== undefined) {
             if (!Array.isArray(body.areas) || body.areas.length > dispatchBases.length
                 || new Set(body.areas).size !== body.areas.length) throw new HttpError(400, 'Vyberte povolené oblasti.');
             store.setPlanning(driver, base, body.areas.map(baseId));
           } else store.setBase(driver, base);
+          return send(res, 204);
+        }
+        case 'PUT /api/driver-areas': {
+          requireRole(user, 'owner');
+          if (!staff) throw new HttpError(503, 'Správa zaměstnanců není propojena s hlavní aplikací.');
+          const body = await readJson(req);
+          const employeeId = text(body.employeeId, 'Zaměstnanec', 80);
+          const driver = (await activeDrivers()).find(({ id }) => id === employeeId);
+          if (!driver) throw new HttpError(400, 'Vyberte platného zaměstnance.');
+          if (!Array.isArray(body.areas) || body.areas.length > dispatchBases.length
+              || new Set(body.areas).size !== body.areas.length) throw new HttpError(400, 'Vyberte povolené oblasti.');
+          store.setAreas(driver.username, body.areas.map(baseId));
           return send(res, 204);
         }
         case 'POST /api/phone-route-plan': {

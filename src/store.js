@@ -313,6 +313,10 @@ export function openStore(filename) {
     INSERT INTO driver_planning (driver, base_id, areas) VALUES (?, ?, '[]')
     ON CONFLICT(driver) DO UPDATE SET base_id = excluded.base_id
   `);
+  const setDriverAreas = db.prepare(`
+    INSERT INTO driver_planning (driver, areas) VALUES (?, ?)
+    ON CONFLICT(driver) DO UPDATE SET areas = excluded.areas
+  `);
   const insertPriority = db.prepare('INSERT INTO driver_priority (username, position) VALUES (?, ?)');
 
   function write(action) {
@@ -332,6 +336,7 @@ export function openStore(filename) {
     planning: () => driverPlanning.all().map((row) => ({ ...row, areas: JSON.parse(row.areas) })),
     setPlanning: (driver, baseId, areas) => setDriverPlanning.run(driver, baseId, JSON.stringify(areas)),
     setBase: (driver, baseId) => setDriverBase.run(driver, baseId),
+    setAreas: (driver, areas) => setDriverAreas.run(driver, JSON.stringify(areas)),
     availablePlanned: (plans, area, allowed, now, source) =>
       availablePlanned.get({ plans: JSON.stringify(plans), area, allowed, now, source }).free === 1,
     bookPlanned: (data, plans, area, allowed, now, price, requestId, appPayload, payment, source, note = '') => write(() => {

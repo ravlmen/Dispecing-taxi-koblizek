@@ -367,7 +367,7 @@ test('shared staff management is owner-only and calendar login uses the existing
   const upstream = createServer(async (req, res) => {
     assert.equal(req.headers['x-taxi-staff-authorization'], `Bearer ${key}`);
     res.setHeader('Content-Type', 'application/json');
-    const employee = { username: 'employee-test', name: 'Test Driver', version };
+    const employee = { id: 'employee-123', username: 'employee-test', name: 'Test Driver', version };
     if (req.url === '/api/dispatch-staff/login') {
       const body = JSON.parse((await Array.fromAsync(req)).join(''));
       assert.deepEqual(body, { username: 'nickname', password: 'shared-test-password' });
@@ -402,6 +402,27 @@ test('shared staff management is owner-only and calendar login uses the existing
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
   assert.equal((await loginResponse.json()).user.username, 'employee-test');
+  const areas = (cookie, body) => request('/api/driver-areas', { method: 'PUT', cookie, body });
+  assert.equal((await areas(undefined, { employeeId: 'employee-123', areas: [] })).status, 401);
+  assert.equal((await areas(driver, { employeeId: 'employee-123', areas: [] })).status, 403);
+  assert.equal((await areas(owner, { employeeId: 'employee-test', areas: ['pohori'] })).status, 400);
+  assert.equal((await areas(owner, { employeeId: 'employee-123', areas: ['pohori', 'pohori'] })).status, 400);
+  assert.equal((await areas(owner, { employeeId: 'employee-123', areas: ['invalid'] })).status, 400);
+  assert.equal((await areas(owner, { employeeId: 'employee-123', areas: ['pohori'] })).status, 204);
+  let planning = await (await request('/api/driver-planning', { cookie: owner })).json();
+  assert.deepEqual(planning.drivers, [{ employeeId: 'employee-123', username: 'employee-test',
+    name: 'Test Driver', baseId: null, areas: ['pohori'] }]);
+  assert.equal((await request('/api/driver-planning', {
+    method: 'PUT', cookie: owner, body: { driver: 'employee-test', baseId: 'trebechovice' },
+  })).status, 204);
+  assert.equal((await areas(owner, { employeeId: 'employee-123', areas: ['trebechovice', 'pohori'] })).status, 204);
+  planning = await (await request('/api/driver-planning', { cookie: owner })).json();
+  assert.equal(planning.drivers[0].baseId, 'trebechovice');
+  assert.deepEqual(planning.drivers[0].areas, ['trebechovice', 'pohori']);
+  assert.equal((await areas(owner, { employeeId: 'employee-123', areas: [] })).status, 204);
+  planning = await (await request('/api/driver-planning', { cookie: owner })).json();
+  assert.equal(planning.drivers[0].baseId, 'trebechovice');
+  assert.deepEqual(planning.drivers[0].areas, []);
   const priority = await request('/api/driver-priority', {
     method: 'PUT', cookie: owner, body: { usernames: ['employee-test'] },
   });

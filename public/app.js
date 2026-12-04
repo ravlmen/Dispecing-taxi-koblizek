@@ -1445,6 +1445,7 @@ async function loadAccount() {
 async function loadPlanningSettings() {
   const version = accountVersion;
   const role = user.role;
+  const managedStaff = !byId('managed-staff').hidden;
   const status = `${role}-planning-status`;
   try {
     const { drivers, bases } = await api('driver-planning');
@@ -1463,7 +1464,7 @@ async function loadPlanningSettings() {
       label.append(select);
       form.append(heading, label);
       const checkboxes = [];
-      if (role === 'owner') {
+      if (role === 'owner' && !managedStaff) {
         const fieldset = document.createElement('fieldset');
         const legend = document.createElement('legend');
         legend.textContent = 'Povolené oblasti automatických rezervací';
@@ -1482,6 +1483,7 @@ async function loadPlanningSettings() {
       } else {
         const info = document.createElement('p');
         info.textContent = `Majitel povolil oblasti: ${areas.map((id) => bases.find((base) => base.id === id)?.name).join(', ') || 'žádné – automatické rezervace nejsou povoleny'}.`;
+        if (role === 'owner') info.textContent += ' Oblasti lze změnit v části Zaměstnanci.';
         form.append(info);
       }
       const save = document.createElement('button');
@@ -1498,7 +1500,7 @@ async function loadPlanningSettings() {
           feedback.textContent = 'Ukládám…';
           try {
             await api('driver-planning', 'PUT', { driver: username, baseId: select.value,
-              ...(role === 'owner' && { areas: checkboxes.filter(({ checked }) => checked).map(({ value }) => value) }) });
+              ...(role === 'owner' && !managedStaff && { areas: checkboxes.filter(({ checked }) => checked).map(({ value }) => value) }) });
             if (version !== accountVersion) return;
             feedback.textContent = 'Uloženo. Změna platí pro nové rezervace; již přidělené se nemění.';
             if (role === 'driver' || byId('phone-driver').value === username) schedulePhoneRoute();
