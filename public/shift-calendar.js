@@ -70,7 +70,7 @@ function bindPeriodDrag(grid, move) {
 }
 
 export function createShiftCalendar(root, {
-  input, load, selectedDriver = () => '', onDrivers, onError, dayDetails,
+  input, load, selectedDriver = () => '', onDrivers, onError, onSelectDay, dayDetails,
   showBookings = () => Boolean(dayDetails), onEditDay, compactMonth = false,
   bookingItems, showShifts = () => true, onPeriod,
   compactMonthLabel = 'Počet řidičů ve službě',
@@ -90,13 +90,18 @@ export function createShiftCalendar(root, {
   status.setAttribute('role', 'status');
   const grid = element('div', '', 'shift-calendar-grid');
   const legend = element('div', '', 'shift-calendar-legend');
-  let shiftLegend;
+  const shiftLegendItems = [];
+  let compactShiftLegend;
   if (compactMonth) {
-    shiftLegend = element('span', compactMonthLabel, 'shift-calendar-shift-marker');
-    legend.append(shiftLegend);
+    compactShiftLegend = element('span', compactMonthLabel, 'shift-calendar-shift-marker');
+    shiftLegendItems.push(compactShiftLegend);
   } else {
-    legend.append(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
+    shiftLegendItems.push(element('span', 'Směna', 'shift-chip'), element('span', 'Celý den nemůže', 'shift-chip shift-off'),
       element('span', 'Bez směny', 'shift-chip shift-empty'));
+  }
+  for (const item of shiftLegendItems) {
+    item.hidden = !showShifts();
+    legend.append(item);
   }
   const bookingLegend = element('span', 'Rezervace · počet vyzvednutí', 'shift-calendar-bookings');
   legend.append(bookingLegend);
@@ -143,8 +148,8 @@ export function createShiftCalendar(root, {
     const withBookings = showBookings();
     const withShifts = showShifts();
     bookingLegend.hidden = !withBookings;
-    if (shiftLegend) shiftLegend.hidden = !withShifts;
-    if (shiftLegend) shiftLegend.textContent = view === 'month' ? compactMonthLabel : 'Směna';
+    for (const item of shiftLegendItems) item.hidden = !withShifts;
+    if (compactShiftLegend) compactShiftLegend.textContent = view === 'month' ? compactMonthLabel : 'Směna';
     if (!result) return;
     const { start, end, shifts, daysOff, drivers, bookingDays } = result;
     const driver = selectedDriver();
@@ -177,6 +182,7 @@ export function createShiftCalendar(root, {
       if (editable) dayButton.setAttribute('aria-haspopup', 'dialog');
       dayButton.addEventListener('click', () => {
         choose(day);
+        onSelectDay?.(day);
         if (withBookings && dayDetails) {
           dayDetails.open = true;
           dayDetails.querySelector('summary').focus();
@@ -273,7 +279,8 @@ export function createShiftCalendar(root, {
       : view === 'week' ? `${shortFormat.format(utcDate(start))} – ${shortFormat.format(utcDate(shiftDay(end, -1)))} ${utcDate(shiftDay(end, -1)).getUTCFullYear()}`
       : dayFormat.format(utcDate(start));
     status.classList.remove('error');
-    status.textContent = showBookings() ? 'Načítám směny a rezervace…' : 'Načítám směny…';
+    status.textContent = showBookings() && showShifts() ? 'Načítám směny a rezervace…'
+      : showBookings() ? 'Načítám rezervace…' : 'Načítám směny…';
     const samePeriod = result?.start === start && result?.end === end && result?.view === view;
     if (samePeriod) render();
     else {

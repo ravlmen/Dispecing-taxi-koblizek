@@ -12,8 +12,10 @@ let sessionReady = false;
 let accountVersion = 0;
 let availabilityVersion = 0;
 let calendarVersion = 0;
-let ownerCalendarVersion = 0;
-let ownerCalendar = null;
+let ownerShiftCalendarVersion = 0;
+let ownerBookingsCalendarVersion = 0;
+let ownerShiftDayData = null;
+let ownerBookingsDayData = null;
 const bookingDay = byId('booking-day');
 const bookingSlot = byId('booking-slot');
 const bookingButton = byId('booking').querySelector('button[type="submit"]');
@@ -34,10 +36,11 @@ const copyFrom = copyShiftsForm.elements.namedItem('from');
 const copyTo = copyShiftsForm.elements.namedItem('to');
 const copyDateFormat = new Intl.DateTimeFormat('cs-CZ', { dateStyle: 'full', timeZone: 'Europe/Prague' });
 const copyDateLabel = (day) => copyDateFormat.format(new Date(`${day}T12:00:00Z`));
-const ownerDay = byId('owner-day');
-const ownerDriver = byId('owner-driver');
+const ownerShiftDay = byId('owner-shift-day');
+const ownerBookingsDay = byId('owner-booking-day');
+const ownerShiftDriverFilter = byId('owner-shift-driver-filter');
+const ownerBookingDriver = byId('owner-booking-driver');
 const ownerSource = byId('owner-source');
-const ownerShowShifts = byId('owner-show-shifts');
 const ownerShiftDriver = byId('owner-shift-driver');
 const ownerShiftForm = byId('owner-shift');
 const ownerShiftSubmit = byId('owner-shift-submit');
@@ -45,12 +48,15 @@ const ownerShiftCancel = byId('owner-shift-cancel');
 const ownerDayReservations = byId('owner-day-reservations');
 const ownerDayReservationsTitle = byId('owner-day-reservations-title');
 const ownerDayReservationsContent = byId('owner-day-reservations-content');
+const ownerShiftDayDetails = byId('owner-shift-day-details');
+const ownerShiftDayTitle = byId('owner-shift-day-title');
 const today = localDay(Date.now());
 bookingDay.min = today;
 bookingDay.max = shiftDay(today, bookingDays);
 bookingDay.value = today;
 driverDay.value = today;
-ownerDay.value = today;
+ownerShiftDay.value = today;
+ownerBookingsDay.value = today;
 let overviewDrivers = [];
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
@@ -64,19 +70,34 @@ const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
 });
 const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
-  input: ownerDay, load: (from, to) => overview('owner', from, to),
-  dayDetails: ownerDayReservations,
-  selectedDriver: () => ownerDriver.value,
+  input: ownerShiftDay, load: (from, to) => overview('owner', from, to),
+  selectedDriver: () => ownerShiftDriverFilter.value,
   compactMonth: true,
-  bookingItems: (bookings) => filterOwnerBookings(bookings, ownerDriver.value, ownerSource.value),
-  showShifts: () => ownerShowShifts.checked,
+  compactMonthLabel: 'Řidiči ve směně',
+  showBookings: () => false,
+  showShifts: () => true,
+  onSelectDay: () => {
+    ownerShiftDayDetails.open = true;
+    ownerShiftDayTitle.focus();
+  },
+  onDrivers(drivers) {
+    overviewDrivers = drivers;
+    syncOwnerDriverOptions();
+  },
+  onError: (error) => { if (error.status === 401) accountError('owner-shift-calendar-status', error, accountVersion); },
+});
+const ownerBookingsOverview = createShiftCalendar(byId('owner-booking-overview'), {
+  input: ownerBookingsDay, load: (from, to) => overview('owner', from, to),
+  dayDetails: ownerDayReservations,
+  selectedDriver: () => ownerBookingDriver.value,
+  bookingItems: (bookings) => filterOwnerBookings(bookings, ownerBookingDriver.value, ownerSource.value),
+  showShifts: () => false,
   onPeriod: renderOwnerPeriodTimelines,
   onDrivers(drivers) {
     overviewDrivers = drivers;
     syncOwnerDriverOptions();
-    renderOwnerCalendar();
   },
-  onError: (error) => { if (error.status === 401) accountError('owner-calendar-status', error, accountVersion); },
+  onError: (error) => { if (error.status === 401) accountError('owner-booking-calendar-status', error, accountVersion); },
 });
 
 class ApiError extends Error {
@@ -164,19 +185,17 @@ function renderOwnerDayReservations(calendar) {
   const names = new Map(calendar.drivers.map(({ username, name }) => [username, name]));
   const bookings = filterOwnerBookings([
     ...calendar.drivers.flatMap((driver) => driver.bookings), ...calendar.unassigned,
-  ], ownerDriver.value, ownerSource.value);
+  ], ownerBookingDriver.value, ownerSource.value);
   const entries = bookings.map((booking) => ({ booking, driver: names.get(booking.driver) ?? 'Nepřiděleno' }));
-  const shifts = ownerShowShifts.checked ? calendar.drivers.filter(({ username }) => !ownerDriver.value || username === ownerDriver.value).flatMap(({ username, name, shifts }) =>
-    shifts.map((shift) => ({ ...shift, driver: username, name }))) : [];
   const timeline = document.createElement('details');
   timeline.className = 'owner-day-timeline';
   const summary = document.createElement('summary');
   summary.textContent = 'Hodinová osa dne';
   const content = document.createElement('div');
   timeline.append(summary, content);
-  renderDayReservations(calendar.date, entries, shifts, summary, content, true);
+  renderDayReservations(calendar.date, entries, [], summary, content, true);
   summary.textContent = 'Hodinová osa dne';
-  ownerDayReservationsTitle.textContent = `Detail dne · ${ownerDayFormat.format(new Date(`${calendar.date}T12:00:00Z`))}`;
+  ownerDayReservationsTitle.textContent = `Rezervace na ${ownerDayFormat.format(new Date(`${calendar.date}T12:00:00Z`))} · ${entries.length}`;
   ownerDayReservationsContent.replaceChildren(timeline);
 }
 
@@ -185,18 +204,16 @@ function renderOwnerPeriodTimelines(period) {
   root.replaceChildren();
   if (!period || period.view === 'month') return;
   const names = new Map(period.drivers.map(({ username, name }) => [username, name]));
-  const entries = period.bookings.map((booking) => ({
+  const bookings = filterOwnerBookings(period.bookings, ownerBookingDriver.value, ownerSource.value);
+  const entries = bookings.map((booking) => ({
     booking, driver: booking.driver ? names.get(booking.driver) ?? booking.driver : 'Nepřiděleno',
   }));
-  const shifts = ownerShowShifts.checked ? period.shifts
-    .filter(({ driver }) => !ownerDriver.value || driver === ownerDriver.value)
-    .map((shift) => ({ ...shift, name: names.get(shift.driver) ?? shift.driver })) : [];
   root.className = period.view === 'week' ? 'owner-period-timelines owner-period-week' : 'owner-period-timelines';
   for (let day = period.start; day < period.end; day = shiftDay(day)) {
     const section = document.createElement('section');
     const heading = document.createElement('h3');
     const content = document.createElement('div');
-    renderDayReservations(day, entries, shifts, heading, content, true, true);
+    renderDayReservations(day, entries, [], heading, content, true, true);
     section.append(heading, content);
     root.append(section);
   }
@@ -210,9 +227,9 @@ function openPhoneBooking(at) {
     const value = localMinute(instant);
     form.elements.namedItem(field).value = pragueInstants(value).length === 1 ? value : '';
   }
-  if (user.role === 'owner' && ownerDriver.value &&
-      [...byId('phone-driver').options].some(({ value }) => value === ownerDriver.value)) {
-    byId('phone-driver').value = ownerDriver.value;
+  if (user.role === 'owner' && ownerBookingDriver.value &&
+      [...byId('phone-driver').options].some(({ value }) => value === ownerBookingDriver.value)) {
+    byId('phone-driver').value = ownerBookingDriver.value;
   }
   byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').open = true;
   message('phone-status');
@@ -432,7 +449,7 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
   note.textContent = shifts.length
     ? 'Kliknutím na rezervaci nebo zelený pruh směny otevřete podrobnosti. Zelená označuje směnu, ne volný termín.'
     : 'Kliknutím na rezervaci otevřete podrobnosti.';
-  const dayInput = owner ? ownerDay : driverDay;
+  const dayInput = owner ? ownerBookingsDay : driverDay;
   const navigation = document.createElement('div');
   navigation.className = 'day-hours-navigation';
   for (const [label, offset] of [['← Předchozí den', -1], ['Další den →', 1]]) {
@@ -536,83 +553,152 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
   content.append(viewport);
 }
 
-function renderOwnerCalendar() {
-  if (!ownerCalendar) return;
-  const root = byId('owner-calendar');
+function renderOwnerShiftDay(calendar) {
+  const selected = ownerShiftDriverFilter.value;
+  const day = calendar.date;
+  const dayStart = pragueInstants(`${day}T00:00`)[0];
+  const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+  const drivers = calendar.drivers
+    .filter(({ username }) => !selected || username === selected)
+    .map((driver) => ({
+      ...driver,
+      dayShifts: driver.shifts.filter((shift) => shift.startAt < dayEnd && shift.endAt > dayStart)
+        .sort((a, b) => a.startAt.localeCompare(b.startAt)),
+    }))
+    .filter(({ dayShifts }) => dayShifts.length)
+    .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
+  const total = drivers.reduce((count, driver) => count + driver.dayShifts.length, 0);
+  const date = ownerDayFormat.format(new Date(`${day}T12:00:00Z`));
+  ownerShiftDayTitle.textContent = `Směny na ${date} · ${total} směn · ${drivers.length} zaměstnanců`;
+  const root = byId('owner-shift-day-list');
   root.replaceChildren();
-  const selected = ownerDriver.value;
-  const drivers = ownerCalendar.drivers.filter(({ username }) => !selected || username === selected);
+  if (!total) {
+    root.append(listItem('Na tento den nejsou naplánované žádné směny.'));
+    return;
+  }
   for (const driver of drivers) {
     const section = document.createElement('section');
     section.className = 'calendar-driver';
     const heading = document.createElement('h3');
     heading.textContent = driver.name;
-    section.append(heading);
-    if (ownerShowShifts.checked) calendarList(section, `Směny · ${driver.shifts.length}`, driver.shifts.map((shift) => {
-      const item = listItem(formatRange(shift));
+    const list = document.createElement('ul');
+    for (const shift of driver.dayShifts) {
+      const item = listItem(`${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)}`);
       if (Date.parse(shift.startAt) > Date.now()) {
         const edit = calendarAction('Upravit směnu', () => editOwnerShift({ ...shift, driver: driver.username, name: driver.name }));
         item.append(' ', edit);
       }
-      return item;
-    }), 'Žádná směna.');
-    const bookings = filterOwnerBookings(driver.bookings, selected, ownerSource.value);
-    calendarList(section, `Rezervace · ${bookings.length}`, bookings.map(ownerBookingItem), 'Žádná přidělená rezervace.');
+      list.append(item);
+    }
+    section.append(heading, list);
     root.append(section);
   }
-  const unassigned = filterOwnerBookings(ownerCalendar.unassigned, selected, ownerSource.value);
-  if (unassigned.length) {
-    calendarList(root, 'Nepřidělené rezervace', unassigned.map(ownerBookingItem), '');
+}
+
+function renderOwnerBookingDayList() {
+  if (!ownerBookingsDayData) return;
+  const root = byId('owner-calendar');
+  root.replaceChildren();
+  const selected = ownerBookingDriver.value;
+  const drivers = ownerBookingsDayData.drivers.filter(({ username }) => !selected || username === selected);
+  for (const driver of drivers) {
+    const bookings = filterOwnerBookings(driver.bookings, selected, ownerSource.value);
+    if (!bookings.length) continue;
+    const section = document.createElement('section');
+    section.className = 'calendar-driver';
+    const heading = document.createElement('h3');
+    heading.textContent = driver.name;
+    section.append(heading);
+    calendarList(section, `Rezervace · ${bookings.length}`, bookings.map(ownerBookingItem), '');
+    root.append(section);
   }
-  const onShift = drivers.filter(({ shifts }) => shifts.length).length;
-  const total = drivers.reduce((count, { bookings }) => count + filterOwnerBookings(bookings, selected, ownerSource.value).length, 0);
-  message('owner-calendar-status', `Ve službě: ${onShift} řidičů · Rezervace: ${total}`
-    + (selected ? '' : ` · Nepřidělené: ${unassigned.length}`));
+  const unassigned = filterOwnerBookings(ownerBookingsDayData.unassigned, selected, ownerSource.value);
+  if (unassigned.length) calendarList(root, `Nepřiřazené rezervace · ${unassigned.length}`, unassigned.map(ownerBookingItem), '');
+  const total = drivers.reduce((count, driver) => count + filterOwnerBookings(driver.bookings, selected, ownerSource.value).length, 0)
+    + unassigned.length;
+  message('owner-booking-calendar-status', `${total} rezervací${selected ? '' : ` · ${unassigned.length} nepřiřazených`}`);
 }
 
 function syncOwnerDriverOptions() {
-  const selected = ownerDriver.value;
-  const drivers = new Map([...overviewDrivers, ...(ownerCalendar?.drivers ?? [])]
-    .map(({ username, name }) => [username, name]));
-  ownerDriver.replaceChildren(new Option('Všichni řidiči', ''), ...[...drivers].map(
-    ([username, name]) => new Option(name, username)
-  ));
-  const shiftDriver = ownerShiftDriver.value;
-  ownerShiftDriver.replaceChildren(new Option('Vyberte řidiče', ''), ...[...drivers].map(
-    ([username, name]) => new Option(name, username)
-  ));
-  if (drivers.has(shiftDriver)) ownerShiftDriver.value = shiftDriver;
-  if (drivers.has(selected)) ownerDriver.value = selected;
+  const selections = new Map([
+    [ownerShiftDriverFilter, ownerShiftDriverFilter.value],
+    [ownerBookingDriver, ownerBookingDriver.value],
+    [ownerShiftDriver, ownerShiftDriver.value],
+  ]);
+  const drivers = new Map([
+    ...overviewDrivers,
+    ...(ownerShiftDayData?.drivers ?? []),
+    ...(ownerBookingsDayData?.drivers ?? []),
+  ].map(({ username, name }) => [username, name]));
+  for (const [select, selected] of selections) {
+    const prompt = select === ownerShiftDriver ? 'Vyberte řidiče' : 'Všichni řidiči';
+    select.replaceChildren(new Option(prompt, ''), ...[...drivers].map(
+      ([username, name]) => new Option(name, username)
+    ));
+    if (drivers.has(selected)) select.value = selected;
+  }
 }
 
-async function loadOwnerCalendar() {
+async function loadOwnerShiftCalendar() {
   const version = accountVersion;
-  const request = ++ownerCalendarVersion;
+  const request = ++ownerShiftCalendarVersion;
   void ownerShiftOverview.refresh();
-  ownerCalendar = null;
+  ownerShiftDayData = null;
+  byId('owner-shift-day-list').replaceChildren();
+  const day = ownerShiftDay.value;
+  if (!day) {
+    message('owner-shift-calendar-status', 'Vyberte den přehledu.');
+    return;
+  }
+  message('owner-shift-calendar-status', 'Načítám směny…');
+  try {
+    const calendar = await api(`owner-calendar?date=${encodeURIComponent(day)}`);
+    if (version !== accountVersion || request !== ownerShiftCalendarVersion) return;
+    ownerShiftDayData = calendar;
+    syncOwnerDriverOptions();
+    renderOwnerShiftDay(calendar);
+    message('owner-shift-calendar-status');
+  } catch (error) {
+    if (version === accountVersion && request === ownerShiftCalendarVersion) {
+      byId('owner-shift-day-list').textContent = 'Směny se nepodařilo načíst. Zkuste obnovit kalendář.';
+      accountError('owner-shift-calendar-status', error, version);
+    }
+  }
+}
+
+async function loadOwnerBookingsCalendar() {
+  const version = accountVersion;
+  const request = ++ownerBookingsCalendarVersion;
+  void ownerBookingsOverview.refresh();
+  ownerBookingsDayData = null;
   byId('owner-calendar').replaceChildren();
   ownerDayReservationsTitle.textContent = 'Rezervace vybraného dne';
-  if (!ownerDay.value) {
+  const day = ownerBookingsDay.value;
+  if (!day) {
     ownerDayReservationsContent.textContent = 'Vyberte den v kalendáři.';
-    message('owner-calendar-status', 'Vyberte den přehledu.');
+    message('owner-booking-calendar-status', 'Vyberte den přehledu.');
     return;
   }
   ownerDayReservationsContent.textContent = 'Načítám rezervace…';
-  message('owner-calendar-status', 'Načítám přehled směn a rezervací…');
+  message('owner-booking-calendar-status', 'Načítám rezervace…');
   try {
-    const calendar = await api(`owner-calendar?date=${encodeURIComponent(ownerDay.value)}`);
-    if (version !== accountVersion || request !== ownerCalendarVersion) return;
-    ownerCalendar = calendar;
+    const calendar = await api(`owner-calendar?date=${encodeURIComponent(day)}`);
+    if (version !== accountVersion || request !== ownerBookingsCalendarVersion) return;
+    ownerBookingsDayData = calendar;
     syncOwnerDriverOptions();
     renderOwnerDayReservations(calendar);
-    renderOwnerCalendar();
-    ownerShiftOverview.render();
+    renderOwnerBookingDayList();
+    ownerBookingsOverview.render();
   } catch (error) {
-    if (version === accountVersion && request === ownerCalendarVersion) {
+    if (version === accountVersion && request === ownerBookingsCalendarVersion) {
       ownerDayReservationsContent.textContent = 'Rezervace dne se nepodařilo načíst. Zkuste obnovit kalendář.';
-      accountError('owner-calendar-status', error, version);
+      accountError('owner-booking-calendar-status', error, version);
     }
   }
+}
+
+async function loadOwnerCalendar() {
+  await Promise.all([loadOwnerShiftCalendar(), loadOwnerBookingsCalendar()]);
 }
 
 async function api(path, method = 'GET', body) {
@@ -724,19 +810,22 @@ function setDriverWorkspace(workspace) {
 }
 
 function setOwnerWorkspace(workspace) {
-  const calendar = workspace === 'calendar';
-  byId('owner-shifts-tab').setAttribute('aria-pressed', String(!calendar));
-  byId('owner-calendar-tab').setAttribute('aria-pressed', String(calendar));
-  byId('owner-shifts-panel').hidden = calendar;
-  byId('owner-calendar-panel').hidden = !calendar;
+  const bookings = workspace === 'bookings';
+  byId('owner-shifts-tab').setAttribute('aria-pressed', String(!bookings));
+  byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
+  byId('owner-shifts-panel').hidden = bookings;
+  byId('owner-calendar-panel').hidden = !bookings;
 }
 
 byId('driver-rides-tab').addEventListener('click', () => setDriverWorkspace('rides'));
 byId('driver-shifts-tab').addEventListener('click', () => setDriverWorkspace('shifts'));
-byId('owner-shifts-tab').addEventListener('click', () => setOwnerWorkspace('shifts'));
+byId('owner-shifts-tab').addEventListener('click', () => {
+  setOwnerWorkspace('shifts');
+  void loadOwnerShiftCalendar();
+});
 byId('owner-calendar-tab').addEventListener('click', () => {
-  setOwnerWorkspace('calendar');
-  void ownerShiftOverview.refresh();
+  setOwnerWorkspace('bookings');
+  void loadOwnerBookingsCalendar();
 });
 byId('edit-driver-day').addEventListener('click', () => {
   if (driverDay.value && driverDay.value >= localDay(Date.now())) void openDayAvailability(driverDay.value);
@@ -766,21 +855,25 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   prioritySaving = false;
   setPriority({ drivers: [], configured: false });
   message('driver-priority-status');
-  ownerCalendar = null;
+  ownerShiftDayData = null;
+  ownerBookingsDayData = null;
   overviewDrivers = [];
   driverShiftOverview.reset();
   setDriverWorkspace('rides');
   ownerShiftOverview.reset();
+  ownerBookingsOverview.reset();
+  ownerShiftDayDetails.open = false;
   ownerDayReservations.open = false;
   ownerDayReservationsTitle.textContent = 'Rezervace vybraného dne';
   ownerDayReservationsContent.replaceChildren();
   byId('owner-calendar').replaceChildren();
-  ownerDriver.replaceChildren(new Option('Všichni řidiči', ''));
+  ownerShiftDriverFilter.replaceChildren(new Option('Všichni řidiči', ''));
+  ownerBookingDriver.replaceChildren(new Option('Všichni řidiči', ''));
   ownerShiftDriver.replaceChildren(new Option('Vyberte řidiče', ''));
   resetOwnerShiftEditor();
   byId('shift').reset();
   resetOwnerShiftEditor();
-  setOwnerWorkspace('shifts');
+  setOwnerWorkspace('bookings');
   availabilityEditorVersion++;
   if (dayAvailabilityDialog.open) dayAvailabilityDialog.close();
   if (dayBookingDialog.open) dayBookingDialog.close();
@@ -803,7 +896,8 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   message('owner-status');
   message('move-booking-result');
   message('drivers-status');
-  message('owner-calendar-status');
+  message('owner-shift-calendar-status');
+  message('owner-booking-calendar-status');
   message('phone-status');
 }
 
@@ -1311,9 +1405,9 @@ bindForm('owner-shift', async (form) => {
       shiftId ? { ...body, id: Number(shiftId) } : body);
     if (version !== accountVersion) return;
     resetOwnerShiftEditor();
-    ownerDay.value = localDay(shift.startAt);
-    ownerDriver.value = data.driver;
-    await loadOwnerCalendar();
+    ownerShiftDay.value = localDay(shift.startAt);
+    ownerShiftDriverFilter.value = data.driver;
+    await loadOwnerShiftCalendar();
     if (version === accountVersion) message('owner-shift-status',
       shiftId ? 'Stávající směna byla upravena.' : 'Směna byla zadána zaměstnanci.');
   } catch (error) {
@@ -1423,10 +1517,10 @@ bindForm('phone-booking', async (form) => {
     form.reset();
     message('phone-status', `Telefonická rezervace č. ${id} byla zapsána do kalendáře.`);
     if (user.role === 'owner') {
-      ownerDay.value = localDay(data.pickupAt);
-      ownerDriver.value = data.driver;
+      ownerBookingsDay.value = localDay(data.pickupAt);
+      ownerBookingDriver.value = data.driver;
       ownerDayReservations.open = true;
-      await Promise.all([loadOwnerCalendar(), loadBookings()]);
+      await Promise.all([loadOwnerBookingsCalendar(), loadBookings()]);
     } else {
       driverDay.value = localDay(data.pickupAt);
       driverDayReservations.open = true;
@@ -1448,18 +1542,28 @@ byId('logout').addEventListener('click', () => withButton(byId('logout'), async 
 }));
 
 byId('refresh').addEventListener('click', () => withButton(byId('refresh'), loadBookings));
-ownerDay.addEventListener('change', loadOwnerCalendar);
-ownerDriver.addEventListener('change', () => {
-  if (ownerCalendar) renderOwnerDayReservations(ownerCalendar);
-  renderOwnerCalendar();
+ownerShiftDay.addEventListener('change', loadOwnerShiftCalendar);
+ownerBookingsDay.addEventListener('change', loadOwnerBookingsCalendar);
+ownerShiftDriverFilter.addEventListener('change', () => {
+  if (ownerShiftDayData) renderOwnerShiftDay(ownerShiftDayData);
   ownerShiftOverview.render();
 });
-for (const control of [ownerSource, ownerShowShifts]) control.addEventListener('change', () => {
-  if (ownerCalendar) renderOwnerDayReservations(ownerCalendar);
-  renderOwnerCalendar();
-  ownerShiftOverview.render();
+ownerBookingDriver.addEventListener('change', () => {
+  if (ownerBookingsDayData) {
+    renderOwnerDayReservations(ownerBookingsDayData);
+    renderOwnerBookingDayList();
+  }
+  ownerBookingsOverview.render();
 });
-byId('refresh-owner-calendar').addEventListener('click', () => withButton(byId('refresh-owner-calendar'), loadOwnerCalendar));
+ownerSource.addEventListener('change', () => {
+  if (ownerBookingsDayData) {
+    renderOwnerDayReservations(ownerBookingsDayData);
+    renderOwnerBookingDayList();
+  }
+  ownerBookingsOverview.render();
+});
+byId('refresh-owner-shifts').addEventListener('click', () => withButton(byId('refresh-owner-shifts'), loadOwnerShiftCalendar));
+byId('refresh-owner-calendar').addEventListener('click', () => withButton(byId('refresh-owner-calendar'), loadOwnerBookingsCalendar));
 const refreshCalendar = async () => {
   const version = accountVersion;
   message('shift-status');

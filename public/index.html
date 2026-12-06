@@ -159,18 +159,30 @@
       <div id="owner" hidden>
         <p class="dispatch-eyebrow">Majitelský přehled</p>
         <nav class="owner-workspace-nav" aria-label="Majitelský dispečink">
-          <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="true"><strong>Směny a rezervace</strong><small>Zadávání směn a objednávky</small></button>
-          <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="false"><strong>Kalendář rezervací a směn</strong><small>Denní, týdenní a měsíční přehled</small></button>
+          <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="false"><strong>Kalendář směn</strong><small>Směny zaměstnanců podle dne, týdne a měsíce</small></button>
+          <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
           </div>
         </nav>
-        <section id="owner-shifts-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-title">
+        <section id="owner-shifts-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-title" hidden>
           <div class="account">
-            <h2 id="owner-calendar-title">Směny zaměstnanců a rezervace</h2>
+            <h2 id="owner-calendar-title">Kalendář směn zaměstnanců</h2>
+            <button type="button" class="secondary" id="refresh-owner-shifts">Obnovit kalendář</button>
           </div>
-          <details class="owner-workspace-card" open>
+          <p>V měsíci vidíte počet řidičů ve směně. Kliknutím na den zobrazíte zaměstnance a časy jejich směn.</p>
+          <div class="account calendar-controls">
+            <label>Den přehledu <input type="date" id="owner-shift-day"></label>
+            <label>Řidič <select id="owner-shift-driver-filter"><option value="">Všichni řidiči</option></select></label>
+          </div>
+          <section id="owner-shift-overview" aria-label="Kalendář směn zaměstnanců"></section>
+          <details id="owner-shift-day-details" class="owner-day-reservations">
+            <summary id="owner-shift-day-title">Směny vybraného dne</summary>
+            <div id="owner-shift-day-list" class="day-reservations-content"></div>
+          </details>
+          <p class="message" id="owner-shift-calendar-status" role="status"></p>
+          <details class="owner-workspace-card">
             <summary>Zadat nebo upravit směnu zaměstnance</summary>
             <form id="owner-shift" class="day-availability">
               <label>Řidič <select name="driver" id="owner-shift-driver" required><option value="">Vyberte řidiče</option></select></label>
@@ -183,38 +195,50 @@
         </section>
         <section id="owner-calendar-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-overview-title" hidden>
           <div class="account">
-            <h2 id="owner-calendar-overview-title">Kalendář rezervací a směn</h2>
+            <h2 id="owner-calendar-overview-title">Kalendář rezervací</h2>
             <button type="button" class="secondary" id="refresh-owner-calendar">Obnovit kalendář</button>
           </div>
-          <p>V měsíci vidíte čas, řidiče a trasu rezervací. Kliknutím na den otevřete podrobnosti; v týdenním a denním pohledu jsou rezervace také na časové ose.</p>
+          <p>Rezervace jsou zobrazené podle času vyzvednutí. Kliknutím na den zobrazíte jízdy, přiřazené řidiče i nepřiřazené rezervace.</p>
           <div class="account calendar-controls">
-            <label>Den přehledu <input type="date" id="owner-day"></label>
-            <label>Filtrovat podle řidiče <select id="owner-driver"><option value="">Všichni řidiči</option></select></label>
+            <label>Den přehledu <input type="date" id="owner-booking-day"></label>
+            <label>Řidič <select id="owner-booking-driver"><option value="">Všichni řidiči</option></select></label>
             <label>Zdroj rezervace <select id="owner-source">
               <option value="">Všechny zdroje</option><option value="app">Aplikace včetně DEMO</option>
               <option value="app-demo">Pouze DEMO</option><option value="web">Web</option>
               <option value="phone">Telefon</option><option value="calendar">Rezervační kalendář</option>
             </select></label>
-            <label class="calendar-shift-toggle"><input type="checkbox" id="owner-show-shifts" checked> Zobrazit směny</label>
           </div>
-          <section id="owner-shift-overview" aria-label="Vizuální přehled směn a rezervací"></section>
+          <section id="owner-booking-overview" aria-label="Kalendář rezervací"></section>
           <section id="owner-period-timelines" aria-label="Časové osy rezervací" tabindex="0"></section>
-          <p class="message" id="owner-calendar-status" role="status"></p>
+          <p class="message" id="owner-booking-calendar-status" role="status"></p>
           <p class="message" id="cancel-booking-result" role="status"></p>
           <details id="owner-day-reservations" class="owner-day-reservations">
-            <summary id="owner-day-reservations-title">Kliknutím na den zobrazíte jeho směny a rezervace</summary>
+            <summary id="owner-day-reservations-title">Rezervace vybraného dne</summary>
             <div id="owner-day-reservations-content" class="day-reservations-content"></div>
             <div id="owner-calendar"></div>
           </details>
+          <details class="owner-workspace-card" id="owner-phone">
+            <summary>Zapsat telefonickou rezervaci</summary>
+          </details>
+          <p class="message" id="owner-status" role="status"></p>
+          <p class="message" id="move-booking-result" role="status"></p>
+          <details class="owner-workspace-card">
+            <summary>Tabulkový přehled všech rezervací</summary>
+            <div class="account">
+              <h3 id="all-bookings-title">Všechny rezervace</h3>
+              <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
+            </div>
+            <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
+            <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
+              <table>
+                <thead>
+                  <tr><th scope="col">Č.</th><th scope="col">Zdroj objednávky</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Původní kalkulace</th><th scope="col">Platba</th><th scope="col">Odhad návratu</th><th scope="col">Přidělení</th></tr>
+                </thead>
+                <tbody id="booking-list"></tbody>
+              </table>
+            </div>
+          </details>
         </section>
-        <details class="owner-workspace-card" id="owner-phone">
-          <summary>Zapsat telefonickou rezervaci</summary>
-        </details>
-        <section class="owner-workspace-card" aria-labelledby="all-bookings-title">
-        <div class="account">
-          <h2 id="all-bookings-title">Všechny rezervace</h2>
-          <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
-        </div>
         <section id="phone-section" hidden>
           <h3>Telefonická rezervace (taxametr)</h3>
           <p>Zapíše se jen do kalendáře. Po výběru adres z Mapy.com, řidiče a času vyzvednutí se navrhne výjezd z jeho základny a návrat. Časy lze upravit ručně.</p>
@@ -240,18 +264,6 @@
             <div class="actions"><button type="submit">Zapsat telefonickou rezervaci</button></div>
           </form>
           <p class="message" id="phone-status" role="status"></p>
-        </section>
-        <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
-        <p class="message" id="owner-status" role="status"></p>
-        <p class="message" id="move-booking-result" role="status"></p>
-        <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
-          <table>
-            <thead>
-              <tr><th scope="col">Č.</th><th scope="col">Zdroj objednávky</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Původní kalkulace</th><th scope="col">Platba</th><th scope="col">Odhad návratu</th><th scope="col">Přidělení</th></tr>
-            </thead>
-            <tbody id="booking-list"></tbody>
-          </table>
-        </div>
         </section>
         <dialog id="move-booking-dialog" aria-labelledby="move-booking-title">
           <h3 id="move-booking-title">Přesunout rezervaci</h3>
