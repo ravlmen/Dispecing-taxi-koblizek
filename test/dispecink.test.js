@@ -84,6 +84,80 @@ test('driver base is self-editable but service areas are owner-only and persist 
   assert.deepEqual((await (await reopened.request('/api/driver-planning', { cookie: again })).json()).drivers, own);
 });
 
+test('a newly created telephone reservation triggers owner and assigned-employee SMS notifications', async (t) => {
+  const day = localDay(Date.now());
+  const smsCalls = [];
+  let failDriver = false;
+  const staff = {
+    matches: () => false,
+    request: async (_method, path) => {
+      if (path === '/api/dispatch-staff/directory') {
+        return Response.json({ drivers: [
+          { username: 'driver1', name: 'Driver 1' }, { username: 'driver2', name: 'Driver 2' },
+        ] });
+      }
+      if (path === '/api/dispatch-staff/sms-recipients') {
+        return Response.json({ drivers: [
+          { username: 'driver1', smsNotificationsEnabled: true, phones: ['+420777123456'] },
+          { username: 'driver2', smsNotificationsEnabled: true, phones: ['+420777222222'] },
+        ] });
+      }
+      assert.fail(`Unexpected staff request: ${path}`);
+    },
+  };
+  const smsSender = {
+    configured: true,
+    send: async (to, message) => {
+      smsCalls.push({ to, message });
+      if (failDriver && to === '+420777222222') throw new Error('test SMS failure');
+    },
+  };
+  const clock = () => pragueInstants(`${day}T15:01`)[0];
+  const { request, login } = await listen(t, ':memory:', null, { staff, smsSender, clock });
+  const owner = await login('owner');
+  const pickupAt = pragueInstants(`${shiftDay(day)}T16:00`)[0];
+  const startAt = addMinutes(pickupAt, -10);
+  const endAt = addMinutes(pickupAt, 60);
+  assert.equal((await request('/api/owner-shifts', {
+    method: 'POST', cookie: owner, body: { driver: 'driver1', startAt, endAt },
+  })).status, 201);
+  assert.equal((await request('/api/owner-shifts', {
+    method: 'POST', cookie: owner, body: { driver: 'driver2', startAt, endAt },
+  })).status, 201);
+
+  const response = await request('/api/phone-bookings', {
+    method: 'POST',
+    cookie: owner,
+    body: {
+      driver: 'driver1', pickupAt, startAt, endAt, customer: 'Jan Novák',
+      phone: '+420777111222', pickup: 'Třebechovice', destination: 'Hradec Králové',
+    },
+  });
+  assert.equal(response.status, 201);
+  const { id, smsWarning } = await response.json();
+  assert.equal(smsWarning, undefined);
+  assert.deepEqual(smsCalls.map(({ to }) => to), ['+420777182346', '+420777123456']);
+  assert.match(smsCalls[0].message, /Třebechovice → Hradec Králové/);
+  assert.match(smsCalls[1].message, /nová rezervace na zítra/);
+
+  smsCalls.length = 0;
+  assert.equal((await request('/api/booking-driver', {
+    method: 'PUT', cookie: owner, body: { id, driver: 'driver2', expectedDriver: 'driver1' },
+  })).status, 200);
+  assert.deepEqual(smsCalls.map(({ to }) => to), ['+420777123456', '+420777222222']);
+  assert.match(smsCalls[0].message, /předána jinému řidiči/);
+  assert.match(smsCalls[1].message, /přidělena rezervace/);
+  smsCalls.length = 0;
+  failDriver = true;
+  const cancel = () => request('/api/cancel-booking', { method: 'POST', cookie: owner, body: { id } });
+  const cancelled = await cancel();
+  assert.equal(cancelled.status, 200);
+  assert.match((await cancelled.json()).smsWarning, /SMS se nepodařilo/);
+  assert.equal((await cancel()).status, 200);
+  assert.deepEqual(smsCalls.map(({ to }) => to), ['+420777222222']);
+  assert.match(smsCalls[0].message, /rezervace byla zrušena/);
+});
+
 test('public dispatcher assets expose area names but not precise base addresses', async (t) => {
   const { request } = await listen(t);
   const response = await request('/dispatch-bases.js');
@@ -374,6 +448,11 @@ test('shared staff management is owner-only and calendar login uses the existing
       return res.end(JSON.stringify(employee));
     }
     if (req.url === '/api/dispatch-staff/directory') return res.end(JSON.stringify({ drivers: [employee] }));
+    if (req.url === '/api/dispatch-staff/sms-recipients') {
+      return res.end(JSON.stringify({ drivers: [
+        { username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] },
+      ] }));
+    }
     if (req.url === '/sprava-tymu') {
       res.setHeader('Content-Type', 'text/html');
       return res.end('<html><head><title>Zákaznická aplikace</title><link rel="icon" href="/taxi-koblizek-logo.png"></head></html>');
@@ -388,6 +467,10 @@ test('shared staff management is owner-only and calendar login uses the existing
   await once(upstream, 'listening');
   t.after(() => upstream.close());
   const staff = createStaffClient(`http://127.0.0.1:${upstream.address().port}`, key);
+  assert.equal(staff.matches('GET', '/api/dispatch-staff/sms-recipients'), false);
+  assert.deepEqual(await (await staff.request('GET', '/api/dispatch-staff/sms-recipients')).json(), {
+    drivers: [{ username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] }],
+  });
   const { request, login } = await listen(t, ':memory:', null, { staff });
   const owner = await login('owner');
   assert.equal((await request('/sprava-tymu')).status, 401);

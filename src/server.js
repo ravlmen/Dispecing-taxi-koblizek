@@ -7,6 +7,8 @@ import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopy
 import { openStore } from './store.js';
 import { createStaffClient } from './staff.js';
 import { dispatchBases } from './dispatch-bases.js';
+import { createSmsBranaSender } from './sms.js';
+import { createReservationSmsNotifications } from './sms-notifications.js';
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -247,9 +249,10 @@ function freeIntervals(shifts, bookings, start, end) {
 }
 
 export function createApp(filename, accounts, publicUrl = null, {
-  duration = 60, aliases = [], integrationKey = '', clock = () => new Date().toISOString(), staff = null,
+  duration = 60, aliases = [], integrationKey = '', clock = () => new Date().toISOString(), staff = null, smsSender = null,
 } = {}) {
   const store = openStore(filename);
+  const reservationSms = createReservationSmsNotifications({ store, staff, smsSender, clock });
   const sessions = new Map();
   const builtInDrivers = [...accounts].filter(([, account]) => account.role === 'driver')
     .map(([username, { name }]) => ({ username, name }));
@@ -260,6 +263,11 @@ export function createApp(filename, accounts, publicUrl = null, {
     const upstream = await staff.request('GET', '/api/dispatch-staff/directory');
     if (!upstream.ok) throw new HttpError(502, 'Seznam zaměstnanců z hlavní aplikace není dostupný.');
     return (await upstream.json()).drivers;
+  }
+  async function notifyBooking(id) {
+    if (!smsSender) return {};
+    const { warning } = await reservationSms.notifyNewBooking(store.booking(id));
+    return warning ? { smsWarning: warning } : {};
   }
   function driverPriority(drivers, order) {
     const positions = new Map(order.map((username, index) => [username, index]));
@@ -272,6 +280,7 @@ export function createApp(filename, accounts, publicUrl = null, {
   }
   const integrationDigest = integrationKey ? codeHash(`Bearer ${integrationKey}`) : null;
   const allowedHosts = new Map((publicUrl ? [publicUrl, ...aliases] : []).map((url) => [url.host, url.origin]));
+  const stopSmsScheduler = reservationSms.start();
   const server = createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -556,7 +565,7 @@ export function createApp(filename, accounts, publicUrl = null, {
               null, requestId, null, null, 'web',
               `E-mail: ${email} · Cena podle taxametru, případně individuálně dohodnutá telefonicky.`);
             if (!result) throw new HttpError(409, 'Na tento čas už není volný řidič.');
-            return send(res, 201, { id: result.id, pickupAt });
+            return send(res, 201, { id: result.id, pickupAt, ...await notifyBooking(result.id) });
           }
           const approach = routeMinutes(body.approachMinutes, 0);
           const ride = routeMinutes(body.rideMinutes, 1);
@@ -625,7 +634,7 @@ export function createApp(filename, accounts, publicUrl = null, {
             : store.book(data, start(pickupAt), end(pickupAt), currentTime, legacyDrivers,
             body.priceCzk, requestId, addMinutes(pickupAt, ride),
             { allowed, source: demo ? 'app-demo' : 'app', appPayload: appRidePayload(body.appRide, demo), payment });
-          if (result) return send(res, 201, result);
+          if (result) return send(res, 201, { ...result, ...await notifyBooking(result.id) });
           const retry = existingResult();
           if (retry) return send(res, 200, retry);
           throw new HttpError(409, 'Na tento čas už není volný řidič.');
@@ -653,7 +662,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           const reservation = store.book(data, data.pickupAt, addMinutes(data.pickupAt, duration), submittedAt, legacyDrivers);
           if (!reservation) throw new HttpError(409, 'Na tento čas už není volný řidič. Vyberte jiný termín.');
-          return send(res, 201, reservation);
+          return send(res, 201, { ...reservation, ...await notifyBooking(reservation.id) });
         }
         case 'GET /api/bookings': {
           requireRole(user, 'owner');
@@ -667,10 +676,13 @@ export function createApp(filename, accounts, publicUrl = null, {
           requireRole(user, 'owner');
           const { id } = await readJson(req);
           if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'Vyberte platnou rezervaci.');
+          const before = store.booking(id);
           const status = store.cancelBooking(id, clock);
           if (status === 'missing') throw new HttpError(404, 'Rezervace nebyla nalezena.');
           if (status === 'closed') throw new HttpError(409, 'Odebrat lze jen nezrušenou rezervaci před začátkem obsazení.');
-          return send(res, 200, { cancelled: true });
+          const { warning } = status === 'cancelled' && smsSender
+            ? await reservationSms.notifyBookingChange(before, null) : { warning: null };
+          return send(res, 200, { cancelled: true, ...(warning && { smsWarning: warning }) });
         }
         case 'PUT /api/booking-driver': {
           requireRole(user, 'owner');
@@ -682,8 +694,13 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (!(await activeDrivers()).some(({ username }) => username === driver)) {
             throw new HttpError(400, 'Vyberte platného řidiče.');
           }
+          const before = store.booking(id);
           const { booking, status } = store.moveBooking(id, driver, expectedDriver, clock);
-          if (booking) return send(res, 200, booking);
+          if (booking) {
+            const { warning } = smsSender
+              ? await reservationSms.notifyBookingChange(before, booking) : { warning: null };
+            return send(res, 200, { ...booking, ...(warning && { smsWarning: warning }) });
+          }
           if (status === 'missing') throw new HttpError(404, 'Rezervace nebyla nalezena.');
           const errors = {
             closed: 'Rezervaci lze přesunout jen před začátkem obsazení a s určeným koncem.',
@@ -728,7 +745,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           const result = store.book(data, start, end, now, legacyDrivers, null, null, plan?.dropoff ?? null,
             { allowed: JSON.stringify([driver]), source: 'phone', note, baseId: homeBase || null, plans });
           if (!result) throw new HttpError(409, 'Řidič nemá směnu na celý zadaný čas nebo už má jinou rezervaci.');
-          return send(res, 201, result);
+          return send(res, 201, { ...result, ...await notifyBooking(result.id) });
         }
         case 'GET /api/drivers':
           requireRole(user, 'owner');
@@ -946,7 +963,10 @@ export function createApp(filename, accounts, publicUrl = null, {
       if (!res.destroyed) send(res, 500, { error: 'Došlo k chybě serveru.' });
     }
   });
-  server.once('close', () => store.close());
+  server.once('close', () => {
+    stopSmsScheduler();
+    store.close();
+  });
   return server;
 }
 
@@ -996,7 +1016,19 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   }
   const staff = process.env.TAXI_STAFF_URL || process.env.TAXI_STAFF_KEY
     ? createStaffClient(process.env.TAXI_STAFF_URL, process.env.TAXI_STAFF_KEY) : null;
-  const server = createApp(join(data, 'taxi.sqlite'), accounts, publicUrl, { duration, aliases, integrationKey, staff });
+  const smsSender = createSmsBranaSender({
+    login: process.env.SMSBRANA_LOGIN,
+    password: process.env.SMSBRANA_PASSWORD,
+    senderId: process.env.SMSBRANA_SENDER_ID,
+  });
+  if (publicUrl && !smsSender.configured) {
+    console.warn('SMS notifikace nejsou aktivní: nastavte SMSBRANA_LOGIN a SMSBRANA_PASSWORD.');
+  } else if (publicUrl && !staff) {
+    console.warn('Denní SMS zaměstnancům nejsou aktivní: nastavte TAXI_STAFF_URL a TAXI_STAFF_KEY.');
+  }
+  const server = createApp(join(data, 'taxi.sqlite'), accounts, publicUrl, {
+    duration, aliases, integrationKey, staff, smsSender,
+  });
   server.listen(port, publicUrl ? '0.0.0.0' : loopback, () => {
     console.log(`Taxi dispečink: ${publicUrl?.origin ?? `http://${loopback}:${port}`}`);
     if (!publicUrl) {

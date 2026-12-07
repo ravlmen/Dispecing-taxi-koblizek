@@ -5,6 +5,7 @@ const staffRoutes = new RegExp(
   + `POST /api/driver/employees/${id}/(?:map-privacy|customer-safety|sms|logout))$`,
 );
 const staticRoutes = /^(?:\/sprava-tymu|\/assets\/[A-Za-z0-9_-]+\.(?:js|css))$/;
+const internalRoutes = new Set(['GET /api/dispatch-staff/sms-recipients']);
 
 export function createStaffClient(base, key) {
   const url = new URL(base);
@@ -15,7 +16,9 @@ export function createStaffClient(base, key) {
   }
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`) || (method === 'GET' && staticRoutes.test(path));
   const request = (method, path, body, query) => {
-    if (!matches(method, path) && !['GET /api/dispatch-staff/directory', 'POST /api/dispatch-staff/login', 'GET /api/places/suggest', 'POST /api/dispatch-staff/route-plan'].includes(`${method} ${path}`)) {
+    if (!matches(method, path) && !internalRoutes.has(`${method} ${path}`)
+        && !['GET /api/dispatch-staff/directory', 'POST /api/dispatch-staff/login',
+          'GET /api/places/suggest', 'POST /api/dispatch-staff/route-plan'].includes(`${method} ${path}`)) {
       throw new Error('Nepovolená akce správy týmu.');
     }
     const target = new URL(path, url);

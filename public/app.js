@@ -1239,11 +1239,12 @@ cancelBookingYes.addEventListener('click', async (event) => {
   cancelBookingPending = cancelBookingYes.disabled = cancelBookingNo.disabled = true;
   message('cancel-booking-status', 'Odebírám rezervaci…');
   try {
-    await api('cancel-booking', 'POST', { id });
+    const { smsWarning } = await api('cancel-booking', 'POST', { id });
     if (version !== accountVersion) return;
     cancelBookingDialog.close();
     ownerDayReservationsTitle.focus();
-    message('cancel-booking-result', `Rezervace č. ${id} byla odebrána z kalendáře.`);
+    message('cancel-booking-result', `Rezervace č. ${id} byla odebrána z kalendáře.`
+      + (smsWarning ? ` ${smsWarning}` : ''), Boolean(smsWarning));
     await Promise.all([loadOwnerCalendar(), loadBookings()]);
   } catch (error) {
     accountError('cancel-booking-status', error, version);
@@ -1290,10 +1291,11 @@ byId('move-booking-form').addEventListener('submit', async (event) => {
   moveBookingSubmit.disabled = moveDriverSelect.disabled = moveBookingClose.disabled = true;
   message('move-booking-status', 'Ukládám přidělení…');
   try {
-    await api('booking-driver', 'PUT', { id, driver, expectedDriver });
+    const { smsWarning } = await api('booking-driver', 'PUT', { id, driver, expectedDriver });
     if (version !== accountVersion) return;
     moveBookingDialog.close();
-    message('move-booking-result', `Rezervace č. ${id} byla přidělena vybranému řidiči.`);
+    message('move-booking-result', `Rezervace č. ${id} byla přidělena vybranému řidiči.`
+      + (smsWarning ? ` ${smsWarning}` : ''), Boolean(smsWarning));
     await Promise.all([loadBookings(), loadOwnerCalendar()]);
   } catch (error) {
     accountError('move-booking-status', error, version);
@@ -1512,10 +1514,11 @@ bindForm('phone-booking', async (form) => {
       data.routePlans = phoneRoute.routePlans;
       data.areaId = phoneRoute.areaId;
     }
-    const { id } = await api('phone-bookings', 'POST', data);
+    const { id, smsWarning } = await api('phone-bookings', 'POST', data);
     if (version !== accountVersion) return;
     form.reset();
-    message('phone-status', `Telefonická rezervace č. ${id} byla zapsána do kalendáře.`);
+    message('phone-status', `Telefonická rezervace č. ${id} byla zapsána do kalendáře.`
+      + (smsWarning ? ` ${smsWarning}` : ''), Boolean(smsWarning));
     if (user.role === 'owner') {
       ownerBookingsDay.value = localDay(data.pickupAt);
       ownerBookingDriver.value = data.driver;

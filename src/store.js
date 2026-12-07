@@ -49,6 +49,10 @@ export function openStore(filename) {
       base_id TEXT CHECK (base_id IN ('trebechovice', 'pohori')),
       areas TEXT NOT NULL DEFAULT '[]'
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS sms_digest_runs (
+      day TEXT PRIMARY KEY,
+      started_at TEXT NOT NULL
+    ) STRICT;
   `);
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -152,6 +156,7 @@ export function openStore(filename) {
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
   const bookingById = db.prepare(`${bookingProjection} WHERE id = ?`);
+  const claimSmsDigest = db.prepare('INSERT OR IGNORE INTO sms_digest_runs (day, started_at) VALUES (?, ?)');
   const bookingPlans = db.prepare('SELECT base_plans AS plans FROM bookings WHERE id = ?');
   const cancelBooking = db.prepare(`UPDATE bookings SET cancelled_at = :now, cancelled_by_owner = 1
     WHERE id = :id AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) > :now`);
@@ -372,10 +377,12 @@ export function openStore(filename) {
     }),
     previous: (requestId) => previous.get(requestId),
     bookings: () => bookings.all(),
+    booking: (id) => bookingById.get(id),
+    claimSmsDigest: (day, startedAt) => write(() => claimSmsDigest.run(day, startedAt).changes === 1),
     cancelBooking: (id, clock) => write(() => {
       const current = bookingById.get(id);
       if (!current) return 'missing';
-      if (current.cancelledByOwner) return 'cancelled';
+      if (current.cancelledByOwner) return 'already-cancelled';
       return cancelBooking.run({ id, now: clock() }).changes ? 'cancelled' : 'closed';
     }),
     moveBooking: (id, driver, expectedDriver, clock) => write(() => {

@@ -98,6 +98,18 @@ Dispečink má vlastní ikonu v záložce i pro zástupce na ploše. Na telefonu
 3. Pouze na dispečinku nastavte `TAXI_STAFF_URL=https://app.taxikoblizek.cz`. Restartujte obě služby s novým nastavením. Do konfigurace stávající databáze hlavní aplikace nezasahujte.
 4. V části **Majitel** přepínejte mezi **Směny a rezervace řidičů**, **Zaměstnanci** a **Vozidla**. Telefonický zápis a pořadí přiřazování řidičů se rozbalují v přehledu směn. Úpravy, archiv, nastavení SMS a vzdálené odhlášení pracují nad stávající databází hlavní aplikace. Na `app.taxikoblizek.cz` jsou sekce **Zaměstnanci** a **Vozidla** jen pro čtení. Řidiči používají pro dispečink stejné jméno a heslo jako v aplikaci. Pro nové účty už se `TAXI_BOOKING_DRIVERS` nevyplňuje.
 
+### SMS upozornění rezervací
+
+SMS odesílá přímo server dispečinku přes SMS Connect na SMSbrána.cz, nikoli prohlížeč ani hlavní aplikace. Na dispečinku nastavte `SMSBRANA_LOGIN` a `SMSBRANA_PASSWORD`; volitelně lze nastavit `SMSBRANA_SENDER_ID`. Pro zaměstnanecká čísla musí být zároveň na obou službách nastavené stejné `TAXI_STAFF_KEY` a na dispečinku `TAXI_STAFF_URL` podle předchozího postupu. Hlavní aplikace poskytuje čísla jen přes interní endpoint chráněný tímto klíčem; běžné rozhraní je nezpřístupňuje.
+
+Každá nová skutečná rezervace odešle dispečerovi SMS na `777182346` s datem, časem a trasou. DEMO rezervace se neposílají. Každý den v 15:00 pražského času dostane zaměstnanec, který má zapnuté SMS notifikace a uložené telefonní číslo, přehled pouze svých přiřazených rezervací na následující den. Rezervace přidaná po 15:00 se pošle zaměstnanci samostatně hned; v příštím denním přehledu se už neopakuje. Využijí se uložená hlavní i doplňková čísla zaměstnance. Při chybě odeslání zůstane rezervace uložená a dispečink zobrazí varování.
+
+Při zrušení zítřejší rezervace po 15:00 dostane její řidič SMS; při přesunu dostanou SMS původní i nový řidič. Stejně jako u přehledu musí mít zapnuté SMS notifikace a platné číslo.
+
+Naplánované odeslání vyžaduje, aby dispečink spolehlivě běžel v 15:00 Europe/Prague. Služba, která může v tuto dobu usnout, nezaručuje včasný denní přehled; použijte vždy aktivní instanci nebo spolehlivý externí plánovač. Pokud SMS Connect omezuje zdrojové IP adresy, povolte odchozí adresu služby dispečinku.
+
+Přijetí zprávy bránou ještě nepotvrzuje doručení do telefonu. Chyby denního přehledu se zapisují do logu serveru; po pokusu o odeslání se přehled automaticky neopakuje, aby nevznikaly duplicitní SMS. Nedostupný seznam zaměstnanců se naopak zkouší načíst znovu po pěti minutách.
+
 Okamžité jízdy nejsou součástí tohoto kalendáře. Pokud stejný řidič vyřizuje i okamžité jízdy, musí při jejich přijímání ručně respektovat plánované rezervace. Neměňte nastavení stávající domény `app.taxikoblizek.cz`.
 
 ## Nasazení na Render
