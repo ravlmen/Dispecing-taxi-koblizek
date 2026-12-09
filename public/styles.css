@@ -64,6 +64,17 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 #day-booking-dialog { overflow-wrap: anywhere; }
 #day-booking-title { margin-top: 0; }
 #day-booking-dialog form { margin-top: .75rem; }
+#day-booking-details > .booking-source { display: inline-flex; margin-bottom: .65rem; }
+.day-booking-info { display: grid; gap: .35rem; margin: 0; }
+.day-booking-info-row {
+  display: grid; grid-template-columns: minmax(6.5rem, .4fr) minmax(0, 1fr); gap: .75rem;
+  padding: .5rem .65rem; border: 1px solid var(--dispatch-border); border-radius: .45rem;
+  background: var(--dispatch-surface);
+}
+.day-booking-info-row dt { color: var(--dispatch-muted); font-weight: 750; }
+.day-booking-info-row dd { min-width: 0; margin: 0; }
+.day-booking-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
+.day-booking-actions .move-booking-action { margin-inline-start: 0; }
 .move-booking-action { margin-inline-start: .4rem; }
 button.danger-action { background: #972b31; border-color: #972b31; color: #fff; }
 button.danger-action:hover { background: #772027; }

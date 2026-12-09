@@ -382,29 +382,44 @@ function openOwnerShift(shift, day, carry) {
 function openDayBooking({ booking, driver }, day, owner, carry) {
   byId('day-booking-title').textContent = `Rezervace č. ${booking.id}`;
   const details = byId('day-booking-details');
-  details.replaceChildren(bookingSourceBadge(booking.source));
-  const addLine = (text, range = false) => {
-    const line = document.createElement('p');
-    line.textContent = text;
-    if (range) line.className = 'day-booking-range';
-    details.append(line);
+  const info = document.createElement('dl');
+  info.className = 'day-booking-info';
+  details.replaceChildren(bookingSourceBadge(booking.source), info);
+  const addLine = (label, text, range = false) => {
+    const row = document.createElement('div');
+    row.className = 'day-booking-info-row';
+    const term = document.createElement('dt');
+    term.textContent = label;
+    const value = document.createElement('dd');
+    value.textContent = text;
+    if (range) value.className = 'day-booking-range';
+    row.append(term, value);
+    info.append(row);
   };
-  addLine(`Vyzvednutí ${calendarTime(booking.pickupAt, day)}${owner ? ` · Řidič: ${driver}` : ''}`);
-  addLine(`${booking.pickup} → ${booking.destination}`);
-  addLine(`${booking.customer}, ${booking.phone}${booking.note ? ` · ${booking.note}` : ''}`);
+  addLine('Vyzvednutí', calendarTime(booking.pickupAt, day));
+  if (owner) addLine('Řidič', driver);
+  addLine('Odkud', booking.pickup);
+  addLine('Kam', booking.destination);
+  addLine('Zákazník', booking.customer);
+  addLine('Telefon', booking.phone);
+  if (booking.note) addLine('Poznámka', booking.note);
   if (booking.dropoffAt) {
-    addLine(`Odhad jízdy: ${calendarTime(booking.pickupAt, day)}–${calendarTime(booking.dropoffAt, day)}`, true);
+    addLine('Odhad jízdy', `${calendarTime(booking.pickupAt, day)}–${calendarTime(booking.dropoffAt, day)}`, true);
   }
   if (booking.endAt) {
-    addLine(`${booking.source === 'app-demo' ? 'Testovací blok' : 'Obsazení řidiče'}: ${calendarTime(booking.busyFrom, day)}–${calendarTime(booking.endAt, day)}`, true);
+    addLine(booking.source === 'app-demo' ? 'Testovací blok' : 'Obsazení řidiče',
+      `${calendarTime(booking.busyFrom, day)}–${calendarTime(booking.endAt, day)}`, true);
   }
-  if (carry) addLine(carry);
+  if (carry) addLine('Časový přesah', carry);
   if (owner) {
+    const actions = document.createElement('div');
+    actions.className = 'day-booking-actions';
     for (const action of [moveBookingButton(booking), cancelBookingButton(booking)]) {
       if (!action) continue;
       action.addEventListener('click', () => dayBookingDialog.close(), { capture: true });
-      details.append(action);
+      actions.append(action);
     }
+    if (actions.childElementCount) details.append(actions);
   }
   dayBookingDialog.showModal();
 }
