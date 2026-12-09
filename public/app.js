@@ -219,24 +219,6 @@ function renderOwnerPeriodTimelines(period) {
   }
 }
 
-function openPhoneBooking(at) {
-  invalidatePhoneRoute();
-  manualPhoneTimes = false;
-  const form = byId('phone-booking');
-  for (const [field, instant] of [['pickupAt', at], ['startAt', at], ['endAt', addMinutes(at, 60)]]) {
-    const value = localMinute(instant);
-    form.elements.namedItem(field).value = pragueInstants(value).length === 1 ? value : '';
-  }
-  if (user.role === 'owner' && ownerBookingDriver.value &&
-      [...byId('phone-driver').options].some(({ value }) => value === ownerBookingDriver.value)) {
-    byId('phone-driver').value = ownerBookingDriver.value;
-  }
-  byId(user.role === 'owner' ? 'owner-phone' : 'driver-phone').open = true;
-  message('phone-status');
-  schedulePhoneRoute();
-  form.elements.namedItem('pickupAt').focus();
-}
-
 const phonePickup = byId('phone-booking').elements.namedItem('pickupAt');
 const phoneForm = phonePickup.form;
 let routeRequest = 0;
@@ -467,7 +449,6 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
   viewport.tabIndex = 0;
   const timeline = document.createElement('div');
   timeline.className = 'day-timeline';
-  const nextMinute = new Date(Math.floor(Date.now() / 60000) * 60000 + 60000).toISOString();
   const hours = hoursOn(day);
   const dayStart = hours[0].start;
   const dayEnd = hours.at(-1).end;
@@ -476,7 +457,7 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
   timeline.style.setProperty('--hour-count', hours.length);
   timeline.style.setProperty('--lane-count', laneCount);
   timeline.style.setProperty('--shift-lane-count', shiftLayout.laneCount);
-  for (const { start, end, label } of hours) {
+  for (const { label } of hours) {
     const row = document.createElement('div');
     row.className = 'day-hour';
     const controls = document.createElement('div');
@@ -484,12 +465,6 @@ function renderDayReservations(day, entries, shifts, title, content, owner = fal
     const time = document.createElement('strong');
     time.textContent = label;
     controls.append(time);
-    const pickup = start > nextMinute ? start : nextMinute;
-    if (!period && pickup < end && pragueInstants(localMinute(pickup)).length === 1) {
-      const add = calendarAction('+ Přidat', () => openPhoneBooking(pickup));
-      add.setAttribute('aria-label', `Přidat rezervaci v ${label}`);
-      controls.append(add);
-    }
     row.append(controls);
     timeline.append(row);
   }
@@ -1127,9 +1102,11 @@ async function loadBookings() {
         cell.append(value instanceof HTMLElement ? value : String(value));
       }
       const action = row.insertCell();
-      const button = moveBookingButton(booking);
-      if (button) action.append(button);
-      else action.textContent = booking.cancelledByOwner ? 'Zrušeno dispečinkem' : '—';
+      const move = moveBookingButton(booking);
+      const cancel = cancelBookingButton(booking);
+      if (move) action.append(move);
+      if (cancel) action.append(cancel);
+      if (!move && !cancel) action.textContent = booking.cancelledByOwner ? 'Zrušeno dispečinkem' : '—';
       return row;
     }));
     message('owner-status', bookings.length ? `Počet rezervací: ${bookings.length}` : 'Zatím nejsou žádné rezervace.');
@@ -1190,8 +1167,9 @@ function moveBookingButton(booking) {
 
 function ownerBookingItem(booking) {
   const item = bookingItem(booking);
-  const action = moveBookingButton(booking);
-  if (action) item.append(action);
+  for (const action of [moveBookingButton(booking), cancelBookingButton(booking)]) {
+    if (action) item.append(action);
+  }
   return item;
 }
 
