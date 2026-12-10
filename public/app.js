@@ -138,6 +138,76 @@ function bookingSourceBadge(source) {
   return badge;
 }
 
+function bookingNavigationLinks(address, coordinates, label) {
+  const links = document.createElement('div');
+  links.className = 'booking-navigation-links';
+  const mapy = Array.isArray(coordinates) && coordinates.length === 2 &&
+    coordinates.every(Number.isFinite) && Math.abs(coordinates[0]) <= 180 && Math.abs(coordinates[1]) <= 90
+    ? `https://mapy.com/fnc/v1/route?${new URLSearchParams({
+      end: coordinates.join(','), routeType: 'car_fast', navigate: 'true',
+    })}`
+    : `https://mapy.com/fnc/v1/search?${new URLSearchParams({ query: address })}`;
+  const google = `https://www.google.com/maps/dir/?${new URLSearchParams({
+    api: '1', destination: address, travelmode: 'driving',
+  })}`;
+  for (const [service, url] of [['Mapy.com', mapy], ['Google Maps', google]]) {
+    const link = document.createElement('a');
+    link.href = url;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = service;
+    link.setAttribute('aria-label', `Navigovat ${label} přes ${service}`);
+    links.append(link);
+  }
+  return links;
+}
+
+function bookingDeliveryControls(booking, owner) {
+  const section = document.createElement('section');
+  section.className = 'booking-delivery';
+  const label = document.createElement('label');
+  label.className = 'booking-delivery-checkbox';
+  const checkbox = document.createElement('input');
+  checkbox.type = 'checkbox';
+  checkbox.checked = Boolean(booking.deliveredAt);
+  checkbox.disabled = Boolean(booking.deliveredAt || booking.cancelledAt) || Date.parse(booking.pickupAt) > Date.now();
+  label.append(checkbox, ' Odvezl/a jsem zákazníka');
+  const status = document.createElement('p');
+  status.className = 'booking-delivery-status';
+  status.setAttribute('role', 'status');
+  const updateStatus = () => {
+    status.textContent = booking.deliveredAt
+      ? `Zákazníka odvezl/a ${booking.deliveredByName || booking.deliveredBy} · ${formatAt(booking.deliveredAt)}.`
+      : 'Po označení se uloží, kdo a kdy zákazníka odvezl/a.';
+  };
+  updateStatus();
+  if (!booking.deliveredAt && Date.parse(booking.pickupAt) > Date.now()) {
+    status.textContent = 'Označit lze nejdříve v čase vyzvednutí.';
+  }
+  section.append(label, status);
+  checkbox.addEventListener('change', async () => {
+    if (!checkbox.checked) return;
+    const version = accountVersion;
+    checkbox.disabled = true;
+    status.classList.remove('error');
+    status.textContent = 'Ukládám záznam…';
+    try {
+      const result = await api('booking-delivered', 'POST', { id: booking.id });
+      if (version !== accountVersion) return;
+      Object.assign(booking, result);
+      updateStatus();
+      if (owner) await loadBookings();
+    } catch (error) {
+      if (version !== accountVersion) return;
+      checkbox.checked = false;
+      checkbox.disabled = Date.parse(booking.pickupAt) > Date.now();
+      status.classList.add('error');
+      status.textContent = error.message;
+    }
+  });
+  return section;
+}
+
 function originalBookingPrice({ priceCzk, source }) {
   if (source === 'web') return 'Dle taxametru / telefonické dohody';
   return priceCzk === null ? 'Nevypočítána' : `${priceCzk.toLocaleString('cs-CZ')} Kč`;
@@ -391,7 +461,8 @@ function openDayBooking({ booking, driver }, day, owner, carry) {
     const term = document.createElement('dt');
     term.textContent = label;
     const value = document.createElement('dd');
-    value.textContent = text;
+    if (typeof text === 'string') value.textContent = text;
+    else value.append(text);
     if (range) value.className = 'day-booking-range';
     row.append(term, value);
     info.append(row);
@@ -399,7 +470,9 @@ function openDayBooking({ booking, driver }, day, owner, carry) {
   addLine('Vyzvednutí', calendarTime(booking.pickupAt, day));
   if (owner) addLine('Řidič', driver);
   addLine('Odkud', booking.pickup);
+  addLine('Navigace k vyzvednutí', bookingNavigationLinks(booking.pickup, booking.pickupCoordinates, 'k vyzvednutí'));
   addLine('Kam', booking.destination);
+  addLine('Navigace do cíle', bookingNavigationLinks(booking.destination, booking.destinationCoordinates, 'do cíle'));
   addLine('Zákazník', booking.customer);
   addLine('Telefon', booking.phone);
   if (booking.note) addLine('Poznámka', booking.note);
@@ -411,6 +484,7 @@ function openDayBooking({ booking, driver }, day, owner, carry) {
       `${calendarTime(booking.busyFrom, day)}–${calendarTime(booking.endAt, day)}`, true);
   }
   if (carry) addLine('Časový přesah', carry);
+  details.append(bookingDeliveryControls(booking, owner));
   if (owner) {
     const actions = document.createElement('div');
     actions.className = 'day-booking-actions';
@@ -1112,6 +1186,7 @@ async function loadBookings() {
         booking.id, bookingSourceBadge(booking.source), dateFormat.format(new Date(booking.pickupAt)), booking.driverName ?? 'Nepřiděleno',
         booking.customer, booking.phone, booking.pickup, booking.destination, originalBookingPrice(booking), bookingPaymentDescription(booking),
         booking.dropoffAt ? dateFormat.format(new Date(booking.endAt)) : '—',
+        booking.deliveredAt ? `${booking.deliveredByName || booking.deliveredBy} · ${formatAt(booking.deliveredAt)}` : '—',
       ]) {
         const cell = row.insertCell();
         cell.append(value instanceof HTMLElement ? value : String(value));
@@ -1502,6 +1577,10 @@ bindForm('phone-booking', async (form) => {
   message('phone-status');
   try {
     const data = formValues(form, ['startAt', 'pickupAt', 'endAt']);
+    const pickupCoordinates = addressCoordinates(form.elements.namedItem('pickup'));
+    const destinationCoordinates = addressCoordinates(form.elements.namedItem('destination'));
+    if (pickupCoordinates) data.pickupCoordinates = [pickupCoordinates.lon, pickupCoordinates.lat];
+    if (destinationCoordinates) data.destinationCoordinates = [destinationCoordinates.lon, destinationCoordinates.lat];
     if (phoneRoute && !manualPhoneTimes && data.startAt === phoneRoute.busyFrom && data.endAt === phoneRoute.endAt
         && data.pickupAt === phoneRoute.pickupAt) {
       data.routePlans = phoneRoute.routePlans;

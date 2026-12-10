@@ -263,6 +263,10 @@ test('planned assignments enforce areas and own-base coverage at booking time, k
   assert.deepEqual([saved.baseId, saved.busyFrom, saved.endAt, saved.dropoffAt],
     ['pohori', addMinutes(pickupAt, -50), addMinutes(pickupAt, 140), addMinutes(pickupAt, 60)]);
   assert.deepEqual(await (await integrated('bookings', payload)).json(), saved);
+  const calendar = await request(`/api/owner-calendar?date=${date}`, { cookie: owner }).then((response) => response.json());
+  const calendarBooking = calendar.drivers.flatMap(({ bookings }) => bookings).find(({ id }) => id === saved.id);
+  assert.deepEqual(calendarBooking.pickupCoordinates, [15, 50]);
+  assert.deepEqual(calendarBooking.destinationCoordinates, [16, 50]);
   assert.deepEqual((await (await availability()).json()).slots, []);
   // An owner can still manually assign an out-of-area driver with a covering shift.
   await settings('driver2', ['pohori']);
@@ -878,6 +882,76 @@ test('only the owner can cancel an upcoming reservation and free its calendar sl
   assert.equal(replacement.status, 201);
   now = startAt;
   assert.equal((await cancel(owner, (await replacement.json()).id)).status, 409);
+});
+
+test('assigned driver and owner can record who delivered a reservation and its pickup coordinates', async (t) => {
+  const date = tomorrow();
+  const [pickupAt] = pragueInstants(`${date}T15:00`);
+  const startAt = addMinutes(pickupAt, -15);
+  const endAt = addMinutes(pickupAt, 45);
+  let now = addMinutes(startAt, -120);
+  const { request, login } = await listen(t, ':memory:', null, { clock: () => now });
+  const [owner, driver, other] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
+  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  const created = await request('/api/phone-bookings', {
+    method: 'POST', cookie: driver, body: {
+      ...booking(pickupAt), startAt, endAt,
+      pickupCoordinates: [14.42, 50.08], destinationCoordinates: [14.51, 50.09],
+    },
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const secondPickup = pragueInstants(`${date}T18:00`)[0];
+  const secondStart = addMinutes(secondPickup, -15);
+  const secondEnd = addMinutes(secondPickup, 45);
+  assert.equal((await request('/api/shifts', {
+    method: 'POST', cookie: other, body: { startAt: secondStart, endAt: secondEnd },
+  })).status, 201);
+  const ownerCreated = await request('/api/phone-bookings', {
+    method: 'POST', cookie: owner, body: {
+      ...booking(secondPickup), driver: 'driver2', startAt: secondStart, endAt: secondEnd,
+    },
+  });
+  assert.equal(ownerCreated.status, 201);
+  const { id: ownerBookingId } = await ownerCreated.json();
+  const markDelivered = (cookie) => request('/api/booking-delivered', {
+    method: 'POST', cookie, body: { id },
+  });
+  assert.equal((await markDelivered()).status, 401);
+  assert.equal((await markDelivered(other)).status, 403);
+  assert.equal((await markDelivered(driver)).status, 409);
+
+  now = pickupAt;
+  const delivered = await markDelivered(driver);
+  assert.equal(delivered.status, 200);
+  assert.deepEqual(await delivered.json(), {
+    deliveredAt: pickupAt, deliveredBy: 'driver1', deliveredByName: 'Driver 1',
+  });
+
+  now = addMinutes(pickupAt, 10);
+  const repeated = await markDelivered(owner);
+  assert.equal(repeated.status, 200);
+  assert.deepEqual(await repeated.json(), {
+    deliveredAt: pickupAt, deliveredBy: 'driver1', deliveredByName: 'Driver 1',
+  });
+  now = secondPickup;
+  const ownerMarked = await request('/api/booking-delivered', {
+    method: 'POST', cookie: owner, body: { id: ownerBookingId },
+  });
+  assert.equal(ownerMarked.status, 200);
+  assert.deepEqual(await ownerMarked.json(), {
+    deliveredAt: secondPickup, deliveredBy: 'owner', deliveredByName: 'Owner',
+  });
+  const calendar = await request(`/api/owner-calendar?date=${date}`, { cookie: owner }).then((response) => response.json());
+  const saved = calendar.drivers.find(({ username }) => username === 'driver1').bookings[0];
+  assert.deepEqual(saved.pickupCoordinates, [14.42, 50.08]);
+  assert.deepEqual(saved.destinationCoordinates, [14.51, 50.09]);
+  assert.equal(saved.deliveredAt, pickupAt);
+  assert.equal(saved.deliveredByName, 'Driver 1');
+  const allBookings = await request('/api/bookings', { cookie: owner }).then((response) => response.json());
+  const listed = allBookings.find(({ id: bookingId }) => bookingId === id);
+  assert.equal(listed.deliveredAt, pickupAt);
+  assert.equal(listed.deliveredByName, 'Driver 1');
 });
 
 test('phone reservations crossing midnight are returned on both days for the owner and assigned driver only', async (t) => {

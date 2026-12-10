@@ -64,7 +64,7 @@ V editoru uloženého dne lze zvolit **Kopírovat směny do dalších dnů**, za
 
 Denní rozpis vede od 00:00 do 24:00. Pokud obsazení pokračuje přes půlnoc, rezervace se zobrazí v obou dnech; odznak přesto počítá jen vyzvednutí. Mezi dny lze přejít přímo v rozpisu. Při změně času má den 23 nebo 25 skutečných hodin.
 
-Každá rezervace i směna je v rozpisu jeden souvislý blok od začátku do konce, zarovnaný na minutu. Směny jsou vpravo jako úzké zelené pruhy; zelená neznamená volno. Kliknutím nebo klepnutím na pruh se zobrazí přesný čas směny a v pohledu majitele také jméno řidiče. Souběžné směny i souběžné rezervace se zobrazují vedle sebe. Přesahy přes půlnoc navazují v dalším dni. Kliknutím na rezervaci se zobrazí čas vyzvednutí, odhad samotné jízdy, pokud je známý, a celý interval obsazení řidiče.
+Každá rezervace i směna je v rozpisu jeden souvislý blok od začátku do konce, zarovnaný na minutu. Směny jsou vpravo jako úzké zelené pruhy; zelená neznamená volno. Kliknutím nebo klepnutím na pruh se zobrazí přesný čas směny a v pohledu majitele také jméno řidiče. Souběžné směny i souběžné rezervace se zobrazují vedle sebe. Přesahy přes půlnoc navazují v dalším dni. Kliknutím na rezervaci se zobrazí údaje o jízdě a odkazy na navigaci k vyzvednutí i do cíle přes Mapy.com a Google Maps. Po odvozu může řidič nebo majitel zaškrtnout **Odvezl/a jsem zákazníka**; uloží se jméno přihlášeného uživatele a čas potvrzení.
 
 Majitel může z denního seznamu odebrat rezervaci před začátkem obsazení. Odebrání vyžaduje dvě potvrzení **Ano**; volba **Ne** v kterémkoli kroku nic nemění. Zrušená rezervace už neblokuje termín a zmizí z kalendáře; v celkovém přehledu zůstane označená jako zrušená. Případná platba kartou se automaticky nevrací.
 

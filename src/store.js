@@ -72,6 +72,11 @@ export function openStore(filename) {
     if (!columns.some(({ name }) => name === 'driver_confirmed_at')) db.exec('ALTER TABLE bookings ADD COLUMN driver_confirmed_at TEXT');
     if (!columns.some(({ name }) => name === 'base_id')) db.exec('ALTER TABLE bookings ADD COLUMN base_id TEXT');
     if (!columns.some(({ name }) => name === 'base_plans')) db.exec('ALTER TABLE bookings ADD COLUMN base_plans TEXT');
+    if (!columns.some(({ name }) => name === 'pickup_coordinates')) db.exec('ALTER TABLE bookings ADD COLUMN pickup_coordinates TEXT');
+    if (!columns.some(({ name }) => name === 'destination_coordinates')) db.exec('ALTER TABLE bookings ADD COLUMN destination_coordinates TEXT');
+    if (!columns.some(({ name }) => name === 'delivered_at')) db.exec('ALTER TABLE bookings ADD COLUMN delivered_at TEXT');
+    if (!columns.some(({ name }) => name === 'delivered_by')) db.exec('ALTER TABLE bookings ADD COLUMN delivered_by TEXT');
+    if (!columns.some(({ name }) => name === 'delivered_by_name')) db.exec('ALTER TABLE bookings ADD COLUMN delivered_by_name TEXT');
     db.exec('CREATE UNIQUE INDEX IF NOT EXISTS bookings_request_id ON bookings (request_id)');
     db.exec('CREATE INDEX IF NOT EXISTS bookings_driver_time ON bookings (driver, pickup_at, end_at)');
     db.exec('COMMIT');
@@ -102,9 +107,10 @@ export function openStore(filename) {
   `;
   const available = db.prepare(`SELECT EXISTS (${eligible}) AS free`);
   const book = db.prepare(`
-    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload, payment, base_id, base_plans)
+    INSERT INTO bookings (customer, phone, pickup, destination, pickup_at, created_at, driver, end_at, busy_from, price_czk, request_id, dropoff_at, source, note, app_payload, payment, base_id, base_plans, pickup_coordinates, destination_coordinates)
     SELECT :customer, :phone, :pickup, :destination, :pickupAt, :now, driver, :end, :start,
-           :price, :requestId, :dropoffAt, :source, :note, :appPayload, :payment, :base, :plans
+           :price, :requestId, :dropoffAt, :source, :note, :appPayload, :payment, :base, :plans,
+           :pickupCoordinates, :destinationCoordinates
     FROM (${eligible}) WHERE true ON CONFLICT(request_id) DO NOTHING RETURNING id
   `);
   const plannedEligible = `
@@ -151,7 +157,12 @@ export function openStore(filename) {
            json_extract(payment, '$.mode') AS paymentMode, json_extract(payment, '$.state') AS paymentState,
            json_extract(payment, '$.amountCzk') AS paymentAmountCzk,
            json_extract(payment, '$.orderNumber') AS paymentOrderNumber, json_extract(payment, '$.latePayment') AS latePayment,
-           cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner
+           cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner,
+           delivered_at AS deliveredAt, delivered_by AS deliveredBy, delivered_by_name AS deliveredByName,
+           COALESCE(json_extract(pickup_coordinates, '$[0]'), json_extract(app_payload, '$.pickupCoordinates[0]')) AS pickupLongitude,
+           COALESCE(json_extract(pickup_coordinates, '$[1]'), json_extract(app_payload, '$.pickupCoordinates[1]')) AS pickupLatitude,
+           COALESCE(json_extract(destination_coordinates, '$[0]'), json_extract(app_payload, '$.destinationCoordinates[0]')) AS destinationLongitude,
+           COALESCE(json_extract(destination_coordinates, '$[1]'), json_extract(app_payload, '$.destinationCoordinates[1]')) AS destinationLatitude
     FROM bookings
   `;
   const bookings = db.prepare(`${bookingProjection} ORDER BY pickup_at, id`);
@@ -160,6 +171,10 @@ export function openStore(filename) {
   const bookingPlans = db.prepare('SELECT base_plans AS plans FROM bookings WHERE id = ?');
   const cancelBooking = db.prepare(`UPDATE bookings SET cancelled_at = :now, cancelled_by_owner = 1
     WHERE id = :id AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) > :now`);
+  const deliverBooking = db.prepare(`UPDATE bookings
+    SET delivered_at = :now, delivered_by = :username, delivered_by_name = :name
+    WHERE id = :id AND delivered_at IS NULL AND cancelled_at IS NULL
+      AND pickup_at <= :now AND (:role = 'owner' OR driver = :username)`);
   const moveBooking = db.prepare(`
     UPDATE bookings AS target SET driver = :driver, driver_confirmed_at = NULL,
       busy_from = COALESCE(:start, busy_from), end_at = COALESCE(:end, end_at),
@@ -215,6 +230,13 @@ export function openStore(filename) {
     AND json_extract(payment, '$.demoVersion') = ? LIMIT 1`);
   const unpack = ({ payload, payment, ...booking }) => ({
     ...booking, ...JSON.parse(payload), ...(payment && { payment: JSON.parse(payment) }),
+  });
+  const bookingWithCoordinates = ({ pickupLongitude, pickupLatitude, destinationLongitude, destinationLatitude, ...booking }) => ({
+    ...booking,
+    ...(Number.isFinite(pickupLongitude) && Number.isFinite(pickupLatitude)
+      && { pickupCoordinates: [pickupLongitude, pickupLatitude] }),
+    ...(Number.isFinite(destinationLongitude) && Number.isFinite(destinationLatitude)
+      && { destinationCoordinates: [destinationLongitude, destinationLatitude] }),
   });
   const calendarBookings = db.prepare(`${bookingProjection}
     WHERE cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ?
@@ -353,12 +375,15 @@ export function openStore(filename) {
     }),
     available: (start, end, legacy, allowed = null, source = 'app') => available.get({ start, end, legacy, allowed, source }).free === 1,
     book: ({ customer, phone, pickup, destination, pickupAt }, start, end, now, legacy, price = null, requestId = null, dropoffAt = null,
-      { allowed = null, source = 'calendar', note = '', appPayload = null, payment = null, baseId = null, plans = null } = {}) => write(() => {
+      { allowed = null, source = 'calendar', note = '', appPayload = null, payment = null, baseId = null, plans = null,
+        pickupCoordinates = null, destinationCoordinates = null } = {}) => write(() => {
       expireHolds.run(now);
       if (payment?.state === 'held' && activeHold.get(phone)) return null;
       if (source === 'app-demo' && payment && demoBlock.get(phone, payment.demoVersion)) return null;
       return book.get({ customer, phone, pickup, destination, pickupAt, start, end, now, legacy, price, requestId, dropoffAt, allowed, source, note, appPayload,
-        payment: payment ? JSON.stringify(payment) : null, base: baseId, plans: plans ? JSON.stringify(plans) : null });
+        payment: payment ? JSON.stringify(payment) : null, base: baseId, plans: plans ? JSON.stringify(plans) : null,
+        pickupCoordinates: pickupCoordinates ? JSON.stringify(pickupCoordinates) : null,
+        destinationCoordinates: destinationCoordinates ? JSON.stringify(destinationCoordinates) : null });
     }),
     dueBookings: (driver, now) => dueBookings.all({ driver, now }).map(unpack),
     confirmBooking: (booking) => confirmBooking.get(booking),
@@ -376,14 +401,28 @@ export function openStore(filename) {
       return payment;
     }),
     previous: (requestId) => previous.get(requestId),
-    bookings: () => bookings.all(),
-    booking: (id) => bookingById.get(id),
+    bookings: () => bookings.all().map(bookingWithCoordinates),
+    booking: (id) => {
+      const current = bookingById.get(id);
+      return current ? bookingWithCoordinates(current) : current;
+    },
     claimSmsDigest: (day, startedAt) => write(() => claimSmsDigest.run(day, startedAt).changes === 1),
     cancelBooking: (id, clock) => write(() => {
       const current = bookingById.get(id);
       if (!current) return 'missing';
       if (current.cancelledByOwner) return 'already-cancelled';
       return cancelBooking.run({ id, now: clock() }).changes ? 'cancelled' : 'closed';
+    }),
+    markDelivered: (id, user, clock) => write(() => {
+      const current = bookingById.get(id);
+      if (!current) return { status: 'missing' };
+      if (user.role === 'driver' && current.driver !== user.username) return { status: 'forbidden' };
+      if (current.cancelledAt) return { status: 'cancelled' };
+      if (current.deliveredAt) return { booking: bookingWithCoordinates(current) };
+      const now = clock();
+      if (current.pickupAt > now) return { status: 'not-started' };
+      deliverBooking.run({ id, now, username: user.username, name: user.name, role: user.role });
+      return { booking: bookingWithCoordinates(bookingById.get(id)) };
     }),
     moveBooking: (id, driver, expectedDriver, clock) => write(() => {
       const current = bookingById.get(id);
@@ -400,8 +439,8 @@ export function openStore(filename) {
         start: plan?.start ?? null, end: plan?.end ?? null, dropoff: plan?.dropoff ?? null, base: plan?.baseId ?? null });
       return booking ? { booking } : { status: 'unavailable' };
     }),
-    driverBookings: (username, start, end) => driverBookings.all(username, end, start),
-    calendarBookings: (start, end) => calendarBookings.all(end, start, start),
+    driverBookings: (username, start, end) => driverBookings.all(username, end, start).map(bookingWithCoordinates),
+    calendarBookings: (start, end) => calendarBookings.all(end, start, start).map(bookingWithCoordinates),
     calendarShifts: (start, end) => calendarShifts.all(end, start),
     calendarOverview(from, to, start, end, driver) {
       const overview = {

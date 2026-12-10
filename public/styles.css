@@ -73,6 +73,16 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 }
 .day-booking-info-row dt { color: var(--dispatch-muted); font-weight: 750; }
 .day-booking-info-row dd { min-width: 0; margin: 0; }
+.booking-navigation-links { display: flex; flex-wrap: wrap; gap: .4rem; }
+.booking-navigation-links a {
+  display: inline-flex; padding: .25rem .55rem; border: 1px solid #96999d; border-radius: .4rem;
+  background: #fff; color: var(--dispatch-ink); font-weight: 700; text-decoration: none;
+}
+.booking-navigation-links a:hover { background: #fff6d8; }
+.booking-delivery { margin-top: .75rem; padding: .65rem; border: 1px solid var(--dispatch-border); border-radius: .45rem; }
+.booking-delivery-checkbox { display: flex; align-items: center; gap: .5rem; font-weight: 750; }
+.booking-delivery-checkbox input { width: auto; margin: 0; }
+.booking-delivery-status { margin: .25rem 0 0; color: var(--dispatch-muted); font-size: .9rem; }
 .day-booking-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .75rem; }
 .day-booking-actions .move-booking-action { margin-inline-start: 0; }
 .move-booking-action { margin-inline-start: .4rem; }

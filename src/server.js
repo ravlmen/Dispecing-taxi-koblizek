@@ -177,6 +177,15 @@ function appRidePayload(value, demo) {
   });
 }
 
+function coordinatePair(value, label) {
+  if (!Array.isArray(value) || value.length !== 2 ||
+      !Number.isFinite(value[0]) || !Number.isFinite(value[1]) ||
+      Math.abs(value[0]) > 180 || Math.abs(value[1]) > 90) {
+    throw new HttpError(400, `${label}: neplatné souřadnice.`);
+  }
+  return value;
+}
+
 function dayBounds(value) {
   const day = dateOnly(value);
   const start = pragueInstants(`${day}T00:00`)[0];
@@ -684,6 +693,25 @@ export function createApp(filename, accounts, publicUrl = null, {
             ? await reservationSms.notifyBookingChange(before, null) : { warning: null };
           return send(res, 200, { cancelled: true, ...(warning && { smsWarning: warning }) });
         }
+        case 'POST /api/booking-delivered': {
+          if (!user) throw new HttpError(401, 'Nejprve se přihlaste.');
+          if (!['owner', 'driver'].includes(user.role)) throw new HttpError(403, 'K této části nemáte přístup.');
+          const { id } = await readJson(req);
+          if (!Number.isSafeInteger(id) || id < 1) throw new HttpError(400, 'Vyberte platnou rezervaci.');
+          const result = store.markDelivered(id, user, clock);
+          if (result.booking) {
+            const { deliveredAt, deliveredBy, deliveredByName } = result.booking;
+            return send(res, 200, { deliveredAt, deliveredBy, deliveredByName });
+          }
+          const errors = {
+            missing: [404, 'Rezervace nebyla nalezena.'],
+            forbidden: [403, 'Můžete označit jen vlastní přidělenou rezervaci.'],
+            cancelled: [409, 'Zrušenou rezervaci nelze označit jako odvezenou.'],
+            'not-started': [409, 'Rezervaci lze označit jako odvezenou až od času vyzvednutí.'],
+          };
+          const [status, error] = errors[result.status];
+          throw new HttpError(status, error);
+        }
         case 'PUT /api/booking-driver': {
           requireRole(user, 'owner');
           const { id, driver, expectedDriver } = await readJson(req);
@@ -731,6 +759,10 @@ export function createApp(filename, accounts, publicUrl = null, {
             destination: text(body.destination, 'Cíl', 200),
           };
           const note = body.note === undefined || body.note === '' ? '' : text(body.note, 'Poznámka', 400);
+          const pickupCoordinates = body.pickupCoordinates === undefined
+            ? null : coordinatePair(body.pickupCoordinates, 'Místo vyzvednutí');
+          const destinationCoordinates = body.destinationCoordinates === undefined
+            ? null : coordinatePair(body.destinationCoordinates, 'Cíl');
           const planning = routePlans(body);
           const plans = planning?.at(pickupAt);
           const profile = planning && store.planning().find((entry) => entry.driver === driver);
@@ -743,7 +775,8 @@ export function createApp(filename, accounts, publicUrl = null, {
             throw new HttpError(409, 'Základna nebo výpočet se změnil. Obnovte návrh, případně zadejte blok ručně.');
           }
           const result = store.book(data, start, end, now, legacyDrivers, null, null, plan?.dropoff ?? null,
-            { allowed: JSON.stringify([driver]), source: 'phone', note, baseId: homeBase || null, plans });
+            { allowed: JSON.stringify([driver]), source: 'phone', note, baseId: homeBase || null, plans,
+              pickupCoordinates, destinationCoordinates });
           if (!result) throw new HttpError(409, 'Řidič nemá směnu na celý zadaný čas nebo už má jinou rezervaci.');
           return send(res, 201, { ...result, ...await notifyBooking(result.id) });
         }
