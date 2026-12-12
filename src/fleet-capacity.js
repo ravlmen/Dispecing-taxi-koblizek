@@ -1,13 +1,24 @@
 export function assignFleet(shifts, vehicles, pinned = new Map()) {
   const working = vehicles.filter(({ unavailable }) => !unavailable);
-  const jobs = shifts.map((shift) => {
-    const choices = working.filter(({ drivers }) => drivers.some(({ username }) => username === shift.driver))
+  const grouped = [];
+  for (const shift of [...shifts].sort((a, b) => a.driver.localeCompare(b.driver) || a.startAt.localeCompare(b.startAt))) {
+    const last = grouped.at(-1);
+    if (last && last.driver === shift.driver && shift.startAt < last.endAt) {
+      last.shifts.push(shift);
+      if (shift.endAt > last.endAt) last.endAt = shift.endAt;
+    } else {
+      grouped.push({ driver: shift.driver, startAt: shift.startAt, endAt: shift.endAt, shifts: [shift] });
+    }
+  }
+  const jobs = grouped.map((group) => {
+    const choices = working.filter(({ drivers }) => drivers.some(({ username }) => username === group.driver))
       .map(({ id }) => id);
-    const fixed = pinned.get(shift.id);
+    const fixed = [...new Set(group.shifts.map(({ id }) => pinned.get(id)).filter(Boolean))];
     return {
-      ...shift,
-      choices: fixed ? choices.filter((id) => id === fixed) : choices
-        .sort((a, b) => Number(b === shift.vehicleId) - Number(a === shift.vehicleId)),
+      ...group,
+      choices: fixed.length > 1 ? [] : fixed.length ? choices.filter((id) => id === fixed[0]) : choices
+        .sort((a, b) => Number(group.shifts.some(({ vehicleId }) => vehicleId === b))
+          - Number(group.shifts.some(({ vehicleId }) => vehicleId === a))),
     };
   });
   if (jobs.some(({ choices }) => !choices.length)) return null;
@@ -22,9 +33,9 @@ export function assignFleet(shifts, vehicles, pinned = new Map()) {
       if (current.some((other) => other.startAt < shift.endAt && other.endAt > shift.startAt)) continue;
       current.push(shift);
       occupied.set(id, current);
-      assigned.set(shift.id, id);
+      for (const item of shift.shifts) assigned.set(item.id, id);
       if (place(index + 1)) return true;
-      assigned.delete(shift.id);
+      for (const item of shift.shifts) assigned.delete(item.id);
       current.pop();
     }
     return false;

@@ -371,6 +371,50 @@ test('changing permitted cars replans future shifts without moving an occupied c
   assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 409);
 });
 
+for (const method of ['employee', 'batch']) {
+  test(`${method} permits one available car to cover the same driver's overlapping shifts`, async (t) => {
+    let time = now;
+    const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-one-driver-'));
+    const filename = join(directory, 'taxi.sqlite');
+    const { request, owner, driver1, submit, decision, vehicles, staff, close } =
+      await setup(t, true, filename, () => time);
+    t.after(async () => { await close(); await rm(directory, { recursive: true, force: true }); });
+    vehicles[1].employees.push({ id: 'employee-1' });
+    const first = await (await submit(driver1)).json();
+    assert.equal((await decision(first.id, true, 'car-1')).status, 200);
+    const database = new DatabaseSync(filename);
+    try {
+      database.prepare('INSERT INTO shifts (driver, start_at, end_at, vehicle_id) VALUES (?, ?, ?, ?)')
+        .run('driver1', '2027-01-05T12:00:00.000Z', '2027-01-05T20:00:00.000Z', 'car-1');
+    } finally { database.close(); }
+    const original = staff.request;
+    staff.request = async (verb, path, body) => {
+      if (verb === 'GET' && path === '/api/dispatch-staff/vehicle-claims') {
+        return Response.json({ claims: [
+          { driverId: 'employee-1', vehicleId: null },
+          { driverId: 'employee-2', vehicleId: null },
+        ] });
+      }
+      return original(verb, path, body);
+    };
+    time = '2027-01-05T08:00:00.000Z';
+    const fleet = await (await request('fleet-status', 'GET', undefined, owner)).json();
+    const response = method === 'employee'
+      ? await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-2'] }, owner)
+      : await request('fleet-assignments', 'PUT', {
+        version: fleet.assignmentVersion,
+        assignments: [
+          { driver: 'driver1', vehicleIds: ['car-2'] },
+          { driver: 'driver2', vehicleIds: ['car-1', 'car-2'] },
+        ],
+      }, owner);
+    assert.equal(response.status, 200, await response.clone().text());
+    const result = await (await request('fleet-status', 'GET', undefined, owner)).json();
+    assert.deepEqual(result.shifts.filter(({ driver }) => driver === 'driver1').map(({ vehicleId }) => vehicleId),
+      ['car-2', 'car-2']);
+  });
+}
+
 test('two overlapping shifts can move between three permitted cars', async (t) => {
   const { request, owner, driver1, driver2, submit, decision, vehicles } = await setup(t);
   vehicles[0].employees = [{ id: 'employee-1' }];

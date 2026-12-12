@@ -29,3 +29,13 @@ test('adjacent shifts may use the same car', () => {
   const shifts = [shift(1, 'alice', '09:00', '12:00'), shift(2, 'bob', '12:00', '17:00')];
   assert.deepEqual(assignFleet(shifts, [vehicle('one', ['alice', 'bob'])]), new Map([[1, 'one'], [2, 'one']]));
 });
+
+test('overlapping shifts of one driver require only one car', () => {
+  const shifts = [
+    shift(1, 'alice', '09:00', '17:00', 'one'),
+    shift(2, 'alice', '12:00', '20:00', 'one'),
+  ];
+  assert.deepEqual(assignFleet(shifts, [vehicle('two', ['alice'])]), new Map([[1, 'two'], [2, 'two']]));
+  assert.equal(assignFleet(shifts, [vehicle('one', ['alice']), vehicle('two', ['alice'])],
+    new Map([[1, 'one'], [2, 'two']])), null);
+});
