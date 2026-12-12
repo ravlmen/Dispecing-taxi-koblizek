@@ -756,8 +756,6 @@ function renderDriverRequests(requests, version) {
 
 function renderOwnerRequests(requests, version) {
   const root = byId('owner-shift-requests');
-  const selections = new Map([...root.querySelectorAll('[data-request-id]')].map((section) =>
-    [section.dataset.requestId, section.querySelector('select')?.value]));
   root.replaceChildren();
   if (!requests.length) {
     root.textContent = 'Žádné žádosti nečekají na schválení.';
@@ -770,27 +768,10 @@ function renderOwnerRequests(requests, version) {
     const heading = document.createElement('h4');
     heading.textContent = `${request.name} · ${requestDescription(request)}`;
     section.append(heading);
-    const needsVehicle = request.kind !== 'remove'
-      && (request.kind !== 'day' || request.payload.intervals.length > 0);
-    const select = document.createElement('select');
-    if (needsVehicle) {
-      select.setAttribute('aria-label', `Vozidlo pro ${request.name}`);
-      const available = fleetVehicles.filter((vehicle) => !vehicle.unavailable
-        && vehicle.drivers.some(({ username }) => username === request.driver));
-      select.append(new Option('Vyberte vozidlo', ''),
-        ...available.map((vehicle) => new Option(`${vehicle.name} · ${vehicle.plate}`, vehicle.id)));
-      const selected = selections.get(String(request.id));
-      if (available.some(({ id }) => id === selected)) select.value = selected;
-      section.append(select);
-    }
     const decide = async (approved) => {
-      if (approved && needsVehicle && !select.value) {
-        message('owner-shift-requests-status', 'Vyberte provozuschopné vozidlo zaměstnance.', true);
-        return;
-      }
       try {
         await api('owner-shift-requests/decision', 'POST', {
-          id: request.id, approved, ...(needsVehicle && approved ? { vehicleId: select.value } : {}),
+          id: request.id, approved,
         });
         if (version !== accountVersion) return;
         await loadOwnerShiftCalendar();
@@ -1225,6 +1206,10 @@ async function loadDriverCapacity(day, version, request) {
     if (version !== accountVersion || request !== calendarVersion) return;
     if (!result.areas.length) {
       root.textContent = 'Nemáte povolenou žádnou oblast. Obraťte se na majitele.';
+    } else {
+      const note = document.createElement('p');
+      note.textContent = 'Volné časy jsou orientační podle současného plánu. Při schválení může systém auta přerozdělit.';
+      root.append(note);
     }
     for (const area of result.areas) {
       const section = document.createElement('section');

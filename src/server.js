@@ -274,7 +274,7 @@ export function createApp(filename, accounts, publicUrl = null, {
     return (await upstream.json()).drivers;
   }
   let fleetLock = Promise.resolve();
-  async function withFleetLock(action) {
+  async function withFleetLock(action, allowPending = false) {
     let release;
     const previous = fleetLock;
     fleetLock = new Promise((resolve) => { release = resolve; });
@@ -289,6 +289,7 @@ export function createApp(filename, accounts, publicUrl = null, {
         if (!locked) await new Promise((resolve) => setTimeout(resolve, 100));
       }
       if (!locked) throw new HttpError(503, 'Správa vozidel se právě mění. Zkuste akci znovu.');
+      if (store.fleetSyncPending() && !allowPending) await reconcileFleet();
       return await action();
     } finally {
       try {
@@ -331,6 +332,32 @@ export function createApp(filename, accounts, publicUrl = null, {
     }
     if (vehicle.unavailable) throw new HttpError(409, 'Vozidlo je mimo provoz.');
   }
+  async function fleetClaims() {
+    if (!staff) return new Map();
+    const [response, drivers] = await Promise.all([
+      staff.request('GET', '/api/dispatch-staff/vehicle-claims'), activeDrivers(),
+    ]);
+    if (!response.ok) throw new HttpError(502, 'Obsazenost vozidel není dostupná.');
+    const data = await response.json();
+    if (!Array.isArray(data.claims) || data.claims.some((claim) => !claim ||
+      typeof claim.driverId !== 'string' || (claim.vehicleId !== null && typeof claim.vehicleId !== 'string'))) {
+      throw new HttpError(502, 'Obsazenost vozidel má neplatný formát.');
+    }
+    const names = new Map(drivers.map(({ id, username }) => [id, username]));
+    const claims = new Map();
+    for (const { driverId, vehicleId } of data.claims) {
+      const username = names.get(driverId);
+      if (!username && vehicleId) throw new HttpError(409, 'Obsazené vozidlo má neznámého řidiče. Zkontrolujte jeho účet.');
+      if (username) claims.set(username, vehicleId);
+    }
+    return claims;
+  }
+  async function reconcileFleet() {
+    const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+    const plan = store.planFleet(vehicles, claims, clock());
+    if (!plan) throw new HttpError(503, 'Obsazenost vozidel vyžaduje kontrolu majitele.');
+    store.finishFleetSync(plan);
+  }
   function fleetShifts() {
     return store.vehicleShifts(clock()).map((shift) => ({
       ...shift,
@@ -355,20 +382,43 @@ export function createApp(filename, accounts, publicUrl = null, {
     const shifts = store.vehicleShifts(clock());
     const employeeMatch = path.match(/^\/api\/driver\/employees\/([A-Za-z0-9_-]+)$/);
     const vehicleMatch = path.match(/^\/api\/driver\/vehicles\/([A-Za-z0-9_-]+)$/);
-    if (method === 'DELETE' && vehicleMatch && shifts.some((shift) => shift.vehicleId === vehicleMatch[1])) {
-      throw new HttpError(409, 'Vozidlo je použité v budoucí směně. Nejprve změňte směnu.');
+    if (method === 'DELETE' && vehicleMatch) {
+      const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+      if ([...claims.values()].includes(vehicleMatch[1])) {
+        throw new HttpError(409, 'Vozidlo používá řidič. Nejprve ho musí uvolnit.');
+      }
+      if (!store.planFleet(vehicles.filter(({ id }) => id !== vehicleMatch[1]), claims, clock())) {
+        throw new HttpError(409, 'Bez vozidla by nebyly pokryté schválené směny.');
+      }
+      return true;
     }
-    if (!employeeMatch || !['PUT', 'DELETE'].includes(method)) return;
+    if (!employeeMatch || !['PUT', 'DELETE'].includes(method)) return false;
     const driver = (await activeDrivers()).find(({ id }) => id === employeeMatch[1]);
-    if (!driver) return;
+    if (!driver) return false;
     const assigned = shifts.filter((shift) => shift.driver === driver.username);
     if (method === 'DELETE' && assigned.length) {
       throw new HttpError(409, 'Zaměstnanec má budoucí směny. Nejprve je vyřešte v kalendáři.');
     }
     const ids = body?.vehicleIds ?? (typeof body?.vehicleId === 'string' ? [body.vehicleId].filter(Boolean) : undefined);
-    if (ids !== undefined && (!Array.isArray(ids) || assigned.some((shift) => !shift.vehicleId || !ids.includes(shift.vehicleId)))) {
-      throw new HttpError(409, 'Přiřazení nelze odebrat, dokud je vozidlo použité v budoucí směně.');
+    if (method !== 'DELETE' && ids === undefined) return false;
+    const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+    const current = claims.get(driver.username);
+    if (current && (method === 'DELETE' || !Array.isArray(ids) || !ids.includes(current))) {
+      throw new HttpError(409, 'Řidič musí nejprve uvolnit své aktuální vozidlo.');
     }
+    if (method === 'DELETE') return false;
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !vehicles.some((vehicle) => vehicle.id === id))) {
+      throw new HttpError(400, 'Vyberte platná vozidla.');
+    }
+    const next = vehicles.map((vehicle) => ({
+      ...vehicle,
+      drivers: [
+        ...vehicle.drivers.filter(({ username }) => username !== driver.username),
+        ...(ids.includes(vehicle.id) ? [{ username: driver.username, name: driver.name }] : []),
+      ],
+    }));
+    if (!store.planFleet(next, claims, clock())) throw new HttpError(409, 'Změnou by nebyly pokryté schválené směny.');
+    return true;
   }
   async function notifyBooking(id) {
     if (!smsSender) return {};
@@ -430,14 +480,31 @@ export function createApp(filename, accounts, publicUrl = null, {
       }
       const now = new Date().toISOString();
       const route = `${req.method} ${path}`;
+      if (store.fleetSyncPending() && [
+        'POST /api/integration/availability', 'POST /api/integration/bookings',
+        'POST /api/integration/web-bookings', 'POST /api/bookings', 'POST /api/phone-bookings',
+        'PUT /api/booking-driver',
+      ].includes(route)) await withFleetLock(async () => {});
       if (user && !path.startsWith('/api/integration/')) store.expireHolds(clock());
       if (staff?.matches(req.method, path)) {
         requireRole(user, 'owner');
         const hasBody = Boolean(req.headers['content-type'] || Number(req.headers['content-length']) || req.headers['transfer-encoding']);
         const body = hasBody && ['POST', 'PUT'].includes(req.method) ? await readJson(req) : undefined;
-        const upstream = path.startsWith('/api/maps/tiles/') ? await staff.request(req.method, path) : await withFleetLock(async () => {
-          await guardStaffMutation(req.method, path, body);
-          return staff.request(req.method, path, body, query);
+        const upstream = path.startsWith('/api/maps/tiles/') || (req.method === 'POST' && path.endsWith('/logout'))
+          ? await staff.request(req.method, path, body, query) : await withFleetLock(async () => {
+          const needsSync = await guardStaffMutation(req.method, path, body);
+          if (!needsSync) return staff.request(req.method, path, body, query);
+          store.beginFleetSync();
+          try {
+            const result = await staff.request(req.method, path, body, query);
+            await reconcileFleet();
+            return result;
+          } catch (error) {
+            try { await reconcileFleet(); } catch (recoveryError) {
+              console.error('Obnovení evidence vozidel selhalo:', recoveryError);
+            }
+            throw error;
+          }
         });
         const type = upstream.headers.get('content-type')?.split(';')[0];
         const types = path.startsWith('/api/maps/tiles/') ? ['image/png', 'image/jpeg', 'image/webp']
@@ -579,6 +646,8 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'POST /api/integration/reservation-payment':
         case 'POST /api/integration/customer-reservations':
         case 'POST /api/integration/driver-areas':
+        case 'POST /api/integration/vehicle-claim':
+        case 'POST /api/integration/vehicle-status':
         case 'POST /api/integration/availability':
         case 'POST /api/integration/web-bookings':
         case 'POST /api/integration/bookings': {
@@ -588,10 +657,61 @@ export function createApp(filename, accounts, publicUrl = null, {
           const body = await readJson(req);
           const currentTime = clock();
           store.expireHolds(currentTime);
+          if (path.endsWith('/vehicle-status')) {
+            if (!Array.isArray(body.vehicleIds) || body.vehicleIds.length > 100 ||
+                body.vehicleIds.some((id) => typeof id !== 'string' || id.length < 1 || id.length > 80)) {
+              throw new HttpError(400, 'Neplatný seznam vozidel.');
+            }
+            return send(res, 200, { unavailable: body.vehicleIds.filter((id) => store.vehicleUnavailable(id)) });
+          }
           if (path.endsWith('/driver-areas')) {
             const allowed = JSON.parse(driverList(body.drivers));
             return send(res, 200, { drivers: store.planning().filter(({ driver }) => allowed.includes(driver))
               .map(({ driver, areas }) => ({ driver, areas })) });
+          }
+          if (path.endsWith('/vehicle-claim')) {
+            if (!staff) throw new HttpError(503, 'Společná evidence vozidel není dostupná.');
+            const username = text(body.driver, 'Řidič', 48);
+            if (body.vehicleId !== null && (typeof body.vehicleId !== 'string' || !body.vehicleId)) {
+              throw new HttpError(400, 'Vyberte platné vozidlo.');
+            }
+            if (body.releaseIfSignedOut !== undefined && (body.releaseIfSignedOut !== true || body.vehicleId !== null)) {
+              throw new HttpError(400, 'Neplatný požadavek na uvolnění vozidla.');
+            }
+            return await withFleetLock(async () => {
+              const [drivers, vehicles, claims] = await Promise.all([activeDrivers(), fleet(), fleetClaims()]);
+              const driver = drivers.find(({ username: name }) => name === username);
+              if (!driver?.id) throw new HttpError(403, 'Řidič není propojen s dispečinkem.');
+              if (body.vehicleId !== null) {
+                const vehicle = vehicles.find(({ id }) => id === body.vehicleId);
+                if (!vehicle || vehicle.unavailable || !vehicle.drivers.some(({ username: name }) => name === username)) {
+                  throw new HttpError(409, 'Vozidlo není provozuschopné nebo vám není povoleno.');
+                }
+                if ([...claims].some(([name, id]) => name !== username && id === body.vehicleId)) {
+                  throw new HttpError(409, 'Vozidlo právě používá jiný řidič.');
+                }
+              }
+              claims.set(username, body.vehicleId);
+              const plan = store.planFleet(vehicles, claims, clock());
+              if (!plan && body.vehicleId !== null) throw new HttpError(409, 'Vozidlo nelze změnit, protože by nebyly pokryté schválené směny.');
+              store.beginFleetSync();
+              try {
+                const result = await staff.request('PUT', '/api/dispatch-staff/vehicle-claims', {
+                  driverId: driver.id, vehicleId: body.vehicleId,
+                  ...(body.releaseIfSignedOut && { releaseIfSignedOut: true }),
+                });
+                const data = await result.json();
+                if (!result.ok) throw new HttpError(result.status === 409 ? 409 : 502,
+                  result.status === 409 && typeof data.error === 'string' ? data.error : 'Výběr vozidla se nepodařilo uložit.');
+                store.finishFleetSync(plan ?? new Map());
+                return send(res, 200, { status: data.status });
+              } catch (error) {
+                try { await reconcileFleet(); } catch (recoveryError) {
+                  console.error('Obnovení evidence vozidel selhalo:', recoveryError);
+                }
+                throw error;
+              }
+            });
           }
           const phone = body.phone;
           const demo = phone === demoPhone;
@@ -1085,8 +1205,9 @@ export function createApp(filename, accounts, publicUrl = null, {
           return await withFleetLock(async () => {
             if (!(await fleet()).some(({ id }) => id === body.vehicleId)) throw new HttpError(404, 'Vozidlo nebylo nalezeno.');
             store.setVehicleUnavailable(body.vehicleId, body.unavailable);
+            if (store.fleetSyncPending()) await reconcileFleet();
             return send(res, 200, { affected: fleetShifts().filter(({ vehicleId }) => vehicleId === body.vehicleId) });
-          });
+          }, !body.unavailable);
         }
         case 'POST /api/owner-shift-requests/decision': {
           requireRole(user, 'owner');
@@ -1097,14 +1218,17 @@ export function createApp(filename, accounts, publicUrl = null, {
           return await withFleetLock(async () => {
             const request = store.shiftRequest(body.id);
             if (!request || request.status !== 'pending') shiftProblem('missing');
+            let vehicles = [];
+            let claims = new Map();
             if (body.approved && request.kind !== 'remove' &&
                 (request.kind !== 'day' || request.payload.intervals.length)) {
               if (!(await activeDrivers()).some(({ username }) => username === request.driver)) {
                 throw new HttpError(409, 'Zaměstnanec již není aktivní.');
               }
-              await assignedVehicle(request.driver, body.vehicleId);
+              if (body.vehicleId !== undefined) await assignedVehicle(request.driver, body.vehicleId);
+              [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
             }
-            const result = store.decideShiftRequest(body.id, body.approved, body.vehicleId, clock());
+            const result = store.decideShiftRequest(body.id, body.approved, body.vehicleId, clock(), vehicles, claims);
             if (result === false) throw new HttpError(409, 'Změna by nepokryla přidělenou rezervaci.');
             if (!['approved', 'rejected'].includes(result.status)) shiftProblem(result.status);
             return send(res, 200, result);
@@ -1195,7 +1319,8 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           return await withFleetLock(async () => {
             await assignedVehicle(driver, body.vehicleId);
-            const result = store.addVehicleShift(driver, start, end, body.vehicleId);
+            const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+            const result = store.addVehicleShift(driver, start, end, body.vehicleId, vehicles, claims, clock());
             if (!result.shift) shiftProblem(result.status);
             return send(res, 201, result.shift);
           });
@@ -1215,7 +1340,8 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           return await withFleetLock(async () => {
             await assignedVehicle(driver, body.vehicleId);
-            const result = store.replaceOwnerShift(body.id, driver, start, end, clock(), body.vehicleId);
+            const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+            const result = store.replaceOwnerShift(body.id, driver, start, end, clock(), body.vehicleId, vehicles, claims);
             if (result.shift) return send(res, 200, result.shift);
             if (result === false) {
               throw new HttpError(409, 'Směnu nelze zkrátit ani převést: zaměstnanec by přišel o pokrytí přidělené rezervace.');

@@ -23,6 +23,7 @@ async function listen(t, filename = ':memory:', publicUrl = null, options, testA
   const staff = upstreamStaff && {
     matches: upstreamStaff.matches,
     async request(method, path, body, query) {
+      if (method === 'GET' && path === '/api/dispatch-staff/vehicle-claims') return Response.json({ claims: [] });
       if (method === 'GET' && ['/api/dispatch-staff/directory', '/api/driver/vehicles'].includes(path)) {
         const response = await upstreamStaff.request('GET', '/api/dispatch-staff/directory');
         if (!response.ok) return response;

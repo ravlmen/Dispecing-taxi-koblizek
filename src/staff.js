@@ -6,7 +6,11 @@ const staffRoutes = new RegExp(
 );
 const staticRoutes = /^(?:\/sprava-tymu|\/assets\/[A-Za-z0-9_-]+\.(?:js|css))$/;
 const mapTiles = /^\/api\/maps\/tiles\/\d{1,2}\/\d{1,6}\/\d{1,6}$/;
-const internalRoutes = new Set(['GET /api/dispatch-staff/sms-recipients']);
+const internalRoutes = new Set([
+  'GET /api/dispatch-staff/sms-recipients',
+  'GET /api/dispatch-staff/vehicle-claims',
+  'PUT /api/dispatch-staff/vehicle-claims',
+]);
 
 export function createStaffClient(base, key) {
   const url = new URL(base);

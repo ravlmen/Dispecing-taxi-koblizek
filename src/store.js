@@ -1,5 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import { localDay } from '../public/calendar.js';
+import { assignFleet } from './fleet-capacity.js';
 
 export function openStore(filename) {
   const db = new DatabaseSync(filename);
@@ -43,6 +44,9 @@ export function openStore(filename) {
       id INTEGER PRIMARY KEY CHECK (id = 1),
       token TEXT NOT NULL,
       expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS fleet_sync (
+      id INTEGER PRIMARY KEY CHECK (id = 1)
     ) STRICT;
     CREATE TABLE IF NOT EXISTS local_vehicles (
       id TEXT PRIMARY KEY,
@@ -328,6 +332,7 @@ export function openStore(filename) {
   const unavailableVehicle = db.prepare('SELECT 1 FROM unavailable_vehicles WHERE vehicle_id = ?');
   const futureVehicleShifts = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
     FROM shifts WHERE end_at > ? ORDER BY start_at, id`);
+  const assignShiftVehicle = db.prepare('UPDATE shifts SET vehicle_id = ? WHERE id = ?');
   const requestSelect = `SELECT id, driver, kind, start_at AS startAt, end_at AS endAt, payload,
     status, created_at AS createdAt, decided_at AS decidedAt FROM shift_requests`;
   const getRequest = db.prepare(`${requestSelect} WHERE id = ?`);
@@ -413,7 +418,7 @@ export function openStore(filename) {
     db.exec('BEGIN IMMEDIATE');
     try {
       const result = action();
-      db.exec(result === false ? 'ROLLBACK' : 'COMMIT');
+      db.exec(result === false || result?.rollback ? 'ROLLBACK' : 'COMMIT');
       return result;
     } catch (error) {
       db.exec('ROLLBACK');
@@ -423,6 +428,32 @@ export function openStore(filename) {
 
   const requestRecord = (row) => row && { ...row, payload: JSON.parse(row.payload) };
   const requestSnapshot = (driver, start, end) => daySnapshot.all(driver, end, start);
+  function planFleet(vehicles, claims, now, extraPins = new Map()) {
+    const shifts = futureVehicleShifts.all(now);
+    const pins = new Map(extraPins);
+    const activeDrivers = new Set();
+    for (const shift of shifts) {
+      if (shift.startAt <= now && shift.endAt > now) {
+        activeDrivers.add(shift.driver);
+        const selected = claims.has(shift.driver) ? claims.get(shift.driver) : shift.vehicleId;
+        if (!selected && !claims.has(shift.driver)) return null;
+        if (selected) pins.set(shift.id, selected);
+      }
+    }
+    let syntheticId = -1;
+    for (const [driver, vehicleId] of claims) {
+      if (!vehicleId || activeDrivers.has(driver)) continue;
+      const id = syntheticId--;
+      shifts.push({ id, driver, startAt: now, endAt: new Date(Date.parse(now) + 1).toISOString(), vehicleId });
+      pins.set(id, vehicleId);
+    }
+    return assignFleet(shifts, vehicles, pins);
+  }
+  function applyFleetPlan(plan) {
+    for (const [id, vehicle] of plan) {
+      if (id > 0) assignShiftVehicle.run(vehicle, id);
+    }
+  }
   function vehicleProblem(driver, start, end, vehicleId, excludeId = 0, allowUnknown = false) {
     if (!vehicleId || unavailableVehicle.get(vehicleId)) return 'vehicle-unavailable';
     if (driverConflict.get(driver, excludeId, end, start)) return 'overlap';
@@ -596,7 +627,7 @@ export function openStore(filename) {
       updateRequest.run('withdrawn', now, id);
       return true;
     }),
-    decideShiftRequest: (id, approved, vehicleId, now) => write(() => {
+    decideShiftRequest: (id, approved, vehicleId, now, vehicles, claims = new Map()) => write(() => {
       const request = requestRecord(getRequest.get(id));
       if (!request || request.status !== 'pending') return { status: 'missing' };
       if (!approved) {
@@ -605,11 +636,12 @@ export function openStore(filename) {
       }
       const { driver, kind, startAt: start, endAt: end, payload } = request;
       if (end <= now) return { status: 'expired' };
+      const force = new Map();
       if (kind === 'add') {
         if (start <= now) return { status: 'expired' };
-        const problem = vehicleProblem(driver, start, end, vehicleId);
-        if (problem) return { status: problem };
-        insertVehicleShift.get(driver, start, end, vehicleId);
+        if (driverConflict.get(driver, 0, end, start)) return { status: 'overlap' };
+        const inserted = insertVehicleShift.get(driver, start, end, vehicleId ?? null);
+        if (vehicleId) force.set(inserted.id, vehicleId);
         clearAvailability.run(driver, end, start);
       } else if (kind === 'remove') {
         const current = ownerShift.get(payload.shift.id);
@@ -625,10 +657,6 @@ export function openStore(filename) {
         if (editableFrom >= end) return { status: 'expired' };
         const intervals = payload.intervals.filter((item) => item.endAt > editableFrom)
           .map((item) => ({ ...item, startAt: item.startAt < editableFrom ? editableFrom : item.startAt, vehicleId }));
-        if (intervals.length && (!vehicleId || unavailableVehicle.get(vehicleId))) return { status: 'vehicle-unavailable' };
-        if (intervals.some((item) => fleetConflict.get(0, driver, item.endAt, item.startAt, vehicleId))) {
-          return { status: 'vehicle-conflict' };
-        }
         const next = [...intervals];
         for (const shift of existing) {
           if (shift.startAt < editableFrom) next.push({ startAt: shift.startAt,
@@ -649,33 +677,56 @@ export function openStore(filename) {
         }
         for (const interval of merged) {
           if (!existing.some((shift) => sameShift(shift, interval))) {
-            insertVehicleShift.get(driver, interval.startAt, interval.endAt, interval.vehicleId);
+            const inserted = insertVehicleShift.get(driver, interval.startAt, interval.endAt, interval.vehicleId ?? null);
+            if (vehicleId && interval.startAt >= editableFrom && interval.endAt <= end) force.set(inserted.id, vehicleId);
           }
         }
         if (uncoveredBooking.get(driver, end, editableFrom)) return false;
         saveAvailability.run(driver, payload.day, start, end, payload.mode, JSON.stringify(payload.ranges));
       }
+      if (kind !== 'remove' && (kind !== 'day' || payload.intervals.length)) {
+        const allocation = planFleet(vehicles, claims, now, force);
+        if (!allocation) return { status: 'vehicle-conflict', rollback: true };
+        applyFleetPlan(allocation);
+      }
       updateRequest.run('approved', now, id);
       return { status: 'approved' };
     }),
-    addVehicleShift: (driver, start, end, vehicleId) => write(() => {
-      const problem = vehicleProblem(driver, start, end, vehicleId);
-      if (problem) return { status: problem };
+    addVehicleShift: (driver, start, end, vehicleId, vehicles, claims, now) => write(() => {
+      if (!vehicleId || unavailableVehicle.get(vehicleId)) return { status: 'vehicle-unavailable' };
+      if (driverConflict.get(driver, 0, end, start)) return { status: 'overlap' };
       const shift = insertVehicleShift.get(driver, start, end, vehicleId);
+      const allocation = planFleet(vehicles, claims, now, new Map([[shift.id, vehicleId]]));
+      if (!allocation) return { status: 'vehicle-conflict', rollback: true };
+      applyFleetPlan(allocation);
       clearAvailability.run(driver, end, start);
       return { shift };
     }),
+    planFleet,
+    beginFleetSync: () => db.prepare('INSERT OR IGNORE INTO fleet_sync (id) VALUES (1)').run(),
+    fleetSyncPending: () => Boolean(db.prepare('SELECT 1 FROM fleet_sync WHERE id = 1').get()),
+    finishFleetSync: (plan) => write(() => {
+      applyFleetPlan(plan);
+      db.prepare('DELETE FROM fleet_sync WHERE id = 1').run();
+    }),
     dayAvailability: (day) => new Map(savedAvailability.all(day).map(({ driver, mode, ranges }) =>
       [driver, { mode, ranges: JSON.parse(ranges) }])),
-    replaceOwnerShift: (id, driver, start, end, now, vehicleId) => write(() => {
+    replaceOwnerShift: (id, driver, start, end, now, vehicleId, vehicles, claims) => write(() => {
       const current = ownerShift.get(id);
       if (!current || current.startAt <= now) return { status: 'missing' };
       const migration = current.vehicleId === null && current.driver === driver
         && current.startAt === start && current.endAt === end;
-      const problem = vehicleProblem(driver, start, end, vehicleId, id, migration);
+      const problem = migration ? vehicleProblem(driver, start, end, vehicleId, id, true)
+        : !vehicleId || unavailableVehicle.get(vehicleId) ? 'vehicle-unavailable'
+          : driverConflict.get(driver, id, end, start) ? 'overlap' : null;
       if (problem) return { status: problem };
       const shift = updateOwnerShift.get(driver, start, end, vehicleId, id, now);
       if (!shift) return { status: 'missing' };
+      if (!migration) {
+        const allocation = planFleet(vehicles, claims, now, new Map([[id, vehicleId]]));
+        if (!allocation) return { status: 'vehicle-conflict', rollback: true };
+        applyFleetPlan(allocation);
+      }
       if (shiftBookingWithoutCoverage.get(current.driver, current.startAt, current.endAt)) {
         return false;
       }
