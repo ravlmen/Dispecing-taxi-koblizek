@@ -1208,7 +1208,7 @@ async function loadDriverCapacity(day, version, request) {
       root.textContent = 'Nemáte povolenou žádnou oblast. Obraťte se na majitele.';
     } else {
       const note = document.createElement('p');
-      note.textContent = 'Volné časy jsou orientační podle současného plánu. Při schválení může systém auta přerozdělit.';
+      note.textContent = 'Volné časy jsou orientační podle současného plánu. Při schválení může systém auta přerozdělit. Povolená vozidla nastavuje majitel u zaměstnance v dispečinku.';
       root.append(note);
     }
     for (const area of result.areas) {

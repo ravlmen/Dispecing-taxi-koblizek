@@ -401,15 +401,22 @@ export function createApp(filename, accounts, publicUrl = null, {
     }
     const ids = body?.vehicleIds ?? (typeof body?.vehicleId === 'string' ? [body.vehicleId].filter(Boolean) : undefined);
     if (method !== 'DELETE' && ids === undefined) return false;
-    const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+    const vehicles = await fleet();
+    if (method !== 'DELETE') {
+      if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !vehicles.some((vehicle) => vehicle.id === id))) {
+        throw new HttpError(400, 'Vyberte platná vozidla.');
+      }
+      const removed = vehicles.filter(({ drivers }) => drivers.some(({ username }) => username === driver.username))
+        .some(({ id }) => !ids.includes(id));
+      if (!removed) return false;
+    }
+    const claims = await fleetClaims();
     const current = claims.get(driver.username);
     if (current && (method === 'DELETE' || !Array.isArray(ids) || !ids.includes(current))) {
       throw new HttpError(409, 'Řidič musí nejprve uvolnit své aktuální vozidlo.');
     }
     if (method === 'DELETE') return false;
-    if (!Array.isArray(ids) || ids.some((id) => typeof id !== 'string' || !vehicles.some((vehicle) => vehicle.id === id))) {
-      throw new HttpError(400, 'Vyberte platná vozidla.');
-    }
+    if (assigned.every(({ vehicleId }) => vehicleId && ids.includes(vehicleId))) return false;
     const next = vehicles.map((vehicle) => ({
       ...vehicle,
       drivers: [

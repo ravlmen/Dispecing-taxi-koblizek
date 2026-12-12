@@ -355,6 +355,34 @@ test('changing permitted cars replans future shifts without moving an occupied c
   assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 409);
 });
 
+test('adding a permitted car remains possible while another shift has no operational car', async (t) => {
+  const { request, owner, driver1, submit, decision } = await setup(t);
+  assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-2'] }, owner)).status, 200);
+  const shift = await (await submit(driver1)).json();
+  assert.equal((await decision(shift.id, true, 'car-1')).status, 200);
+  assert.equal((await request('fleet-status', 'PUT', { vehicleId: 'car-1', unavailable: true }, owner)).status, 200);
+  assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-1', 'car-2'] }, owner)).status, 200);
+  assert.equal((await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 200);
+});
+
+test('legacy shifts without cars do not prevent assigning permissions one driver at a time', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-permissions-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const { request, owner, close } = await setup(t, true, filename);
+  t.after(async () => { await close(); await rm(directory, { recursive: true, force: true }); });
+  for (const id of ['employee-1', 'employee-2']) {
+    assert.equal((await request(`driver/employees/${id}`, 'PUT', { vehicleIds: [] }, owner)).status, 200);
+  }
+  const database = new DatabaseSync(filename);
+  try {
+    const insert = database.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
+    insert.run('driver1', startAt, endAt);
+    insert.run('driver2', startAt, endAt);
+  } finally { database.close(); }
+  assert.equal((await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 200);
+  assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-2'] }, owner)).status, 200);
+});
+
 test('pending requests and vehicle availability survive a server restart', async (t) => {
   const directory = await mkdtemp(join(tmpdir(), 'taxi-pending-'));
   const filename = join(directory, 'taxi.sqlite');
