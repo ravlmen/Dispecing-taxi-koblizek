@@ -1,10 +1,11 @@
 const id = '[A-Za-z0-9_-]{1,80}';
 const staffRoutes = new RegExp(
-  `^(?:(?:GET|POST) /api/driver/(?:employees|vehicles)|GET /api/driver/(?:employees/archive|shifts)|`
+  `^(?:(?:GET|POST) /api/driver/(?:employees|vehicles)|GET /api/driver/(?:employees/archive|shifts)|(?:GET|PUT) /api/driver/service-areas|`
   + `(?:PUT|DELETE) /api/driver/(?:employees|vehicles)/${id}|`
   + `POST /api/driver/employees/${id}/(?:map-privacy|customer-safety|sms|logout))$`,
 );
 const staticRoutes = /^(?:\/sprava-tymu|\/assets\/[A-Za-z0-9_-]+\.(?:js|css))$/;
+const mapTiles = /^\/api\/maps\/tiles\/\d{1,2}\/\d{1,6}\/\d{1,6}$/;
 const internalRoutes = new Set(['GET /api/dispatch-staff/sms-recipients']);
 
 export function createStaffClient(base, key) {
@@ -14,7 +15,8 @@ export function createStaffClient(base, key) {
       (url.protocol === 'http:' && url.hostname === '127.0.0.1'))) {
     throw new Error('Zkontrolujte TAXI_STAFF_KEY a TAXI_STAFF_URL.');
   }
-  const matches = (method, path) => staffRoutes.test(`${method} ${path}`) || (method === 'GET' && staticRoutes.test(path));
+  const matches = (method, path) => staffRoutes.test(`${method} ${path}`)
+    || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));
   const request = (method, path, body, query) => {
     if (!matches(method, path) && !internalRoutes.has(`${method} ${path}`)
         && !['GET /api/dispatch-staff/directory', 'POST /api/dispatch-staff/login',

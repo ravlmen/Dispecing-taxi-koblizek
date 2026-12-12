@@ -273,9 +273,110 @@ export function createApp(filename, accounts, publicUrl = null, {
     if (!upstream.ok) throw new HttpError(502, 'Seznam zaměstnanců z hlavní aplikace není dostupný.');
     return (await upstream.json()).drivers;
   }
+  let fleetLock = Promise.resolve();
+  async function withFleetLock(action) {
+    let release;
+    const previous = fleetLock;
+    fleetLock = new Promise((resolve) => { release = resolve; });
+    await previous;
+    const token = randomBytes(24).toString('hex');
+    let locked = false;
+    try {
+      const deadline = Date.now() + 30000;
+      while (!locked && Date.now() < deadline) {
+        const now = Date.now();
+        locked = store.acquireFleetLock(token, now, now + 90000);
+        if (!locked) await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+      if (!locked) throw new HttpError(503, 'Správa vozidel se právě mění. Zkuste akci znovu.');
+      return await action();
+    } finally {
+      try {
+        if (locked && !store.releaseFleetLock(token)) console.error('Zámek vozového parku vypršel před dokončením operace.');
+      } finally {
+        release();
+      }
+    }
+  }
+  async function fleet() {
+    if (!staff) {
+      const drivers = await activeDrivers();
+      return store.localVehicles().map(({ usernames, ...vehicle }) => ({
+        ...vehicle, drivers: drivers.filter(({ username }) => usernames.includes(username)),
+        unavailable: store.vehicleUnavailable(vehicle.id),
+      }));
+    }
+    const [response, drivers] = await Promise.all([
+      staff.request('GET', '/api/driver/vehicles'), activeDrivers(),
+    ]);
+    if (!response.ok) throw new HttpError(502, 'Seznam vozidel z hlavní aplikace není dostupný.');
+    const data = await response.json();
+    if (!data || !Array.isArray(data.vehicles) || data.vehicles.some((vehicle) =>
+      typeof vehicle.id !== 'string' || typeof vehicle.name !== 'string' || typeof vehicle.plate !== 'string'
+      || !Array.isArray(vehicle.employees) || vehicle.employees.some((employee) => typeof employee.id !== 'string'))) {
+      throw new HttpError(502, 'Seznam vozidel z hlavní aplikace má neplatný formát.');
+    }
+    return data.vehicles.map((vehicle) => ({
+      id: vehicle.id, name: vehicle.name, plate: vehicle.plate,
+      drivers: drivers.filter((driver) => vehicle.employees.some((employee) => employee.id === driver.id))
+        .map(({ username, name }) => ({ username, name })),
+      unavailable: store.vehicleUnavailable(vehicle.id),
+    }));
+  }
+  async function assignedVehicle(driver, vehicleId) {
+    if (typeof vehicleId !== 'string' || !vehicleId) throw new HttpError(400, 'Vyberte přiřazené vozidlo.');
+    const vehicle = (await fleet()).find(({ id }) => id === vehicleId);
+    if (!vehicle || !vehicle.drivers.some(({ username }) => username === driver)) {
+      throw new HttpError(409, 'Vozidlo není řidiči přiřazeno nebo již neexistuje.');
+    }
+    if (vehicle.unavailable) throw new HttpError(409, 'Vozidlo je mimo provoz.');
+  }
+  function fleetShifts() {
+    return store.vehicleShifts(clock()).map((shift) => ({
+      ...shift,
+      bookings: store.calendarBookings(shift.startAt, shift.endAt)
+        .filter((booking) => booking.driver === shift.driver)
+        .map(({ id, pickupAt, customer }) => ({ id, pickupAt, customer })),
+    }));
+  }
+  function shiftProblem(status) {
+    const messages = {
+      missing: 'Žádost nebo budoucí směna nebyla nalezena. Obnovte přehled.',
+      overlap: 'Řidič má v tomto čase jinou směnu.',
+      'vehicle-unavailable': 'Vyberte provozuschopné vozidlo.',
+      'vehicle-conflict': 'Auto je obsazené nebo má jiná směna dosud neurčené vozidlo.',
+      changed: 'Původní směny se mezitím změnily. Je nutné odeslat novou žádost.',
+      expired: 'Začátek směny již uplynul nebo skončil požadovaný den.',
+      booked: 'Směnu nelze zrušit kvůli přidělené rezervaci.',
+    };
+    throw new HttpError(status === 'missing' ? 404 : 409, messages[status] ?? 'Směnu nelze schválit.');
+  }
+  async function guardStaffMutation(method, path, body) {
+    const shifts = store.vehicleShifts(clock());
+    const employeeMatch = path.match(/^\/api\/driver\/employees\/([A-Za-z0-9_-]+)$/);
+    const vehicleMatch = path.match(/^\/api\/driver\/vehicles\/([A-Za-z0-9_-]+)$/);
+    if (method === 'DELETE' && vehicleMatch && shifts.some((shift) => shift.vehicleId === vehicleMatch[1])) {
+      throw new HttpError(409, 'Vozidlo je použité v budoucí směně. Nejprve změňte směnu.');
+    }
+    if (!employeeMatch || !['PUT', 'DELETE'].includes(method)) return;
+    const driver = (await activeDrivers()).find(({ id }) => id === employeeMatch[1]);
+    if (!driver) return;
+    const assigned = shifts.filter((shift) => shift.driver === driver.username);
+    if (method === 'DELETE' && assigned.length) {
+      throw new HttpError(409, 'Zaměstnanec má budoucí směny. Nejprve je vyřešte v kalendáři.');
+    }
+    const ids = body?.vehicleIds ?? (typeof body?.vehicleId === 'string' ? [body.vehicleId].filter(Boolean) : undefined);
+    if (ids !== undefined && (!Array.isArray(ids) || assigned.some((shift) => !shift.vehicleId || !ids.includes(shift.vehicleId)))) {
+      throw new HttpError(409, 'Přiřazení nelze odebrat, dokud je vozidlo použité v budoucí směně.');
+    }
+  }
   async function notifyBooking(id) {
     if (!smsSender) return {};
     const { warning } = await reservationSms.notifyNewBooking(store.booking(id));
+    return warning ? { smsWarning: warning } : {};
+  }
+  async function notifyShift(name, description) {
+    const { warning } = await reservationSms.notifyShiftChange(name, description);
     return warning ? { smsWarning: warning } : {};
   }
   function driverPriority(drivers, order) {
@@ -297,6 +398,9 @@ export function createApp(filename, accounts, publicUrl = null, {
     res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const [path, query] = req.url.split('?', 2);
+      if (path === '/sprava-tymu') {
+        res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://api.mapy.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+      }
       // Render can use a different Host header for internal probes.
       if (req.method === 'GET' && path === '/healthz') return send(res, 200, { ok: true });
 
@@ -331,15 +435,20 @@ export function createApp(filename, accounts, publicUrl = null, {
         requireRole(user, 'owner');
         const hasBody = Boolean(req.headers['content-type'] || Number(req.headers['content-length']) || req.headers['transfer-encoding']);
         const body = hasBody && ['POST', 'PUT'].includes(req.method) ? await readJson(req) : undefined;
-        const upstream = await staff.request(req.method, path, body, query);
+        const upstream = path.startsWith('/api/maps/tiles/') ? await staff.request(req.method, path) : await withFleetLock(async () => {
+          await guardStaffMutation(req.method, path, body);
+          return staff.request(req.method, path, body, query);
+        });
         const type = upstream.headers.get('content-type')?.split(';')[0];
-        const types = path === '/sprava-tymu' ? ['text/html']
+        const types = path.startsWith('/api/maps/tiles/') ? ['image/png', 'image/jpeg', 'image/webp']
+          : path === '/sprava-tymu' ? ['text/html']
           : path.endsWith('.js') ? ['text/javascript', 'application/javascript']
           : path.endsWith('.css') ? ['text/css'] : ['application/json'];
-        if (!types.includes(type) && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
+        if (!types.includes(type) && !(path.startsWith('/api/maps/tiles/') && !upstream.ok && type === 'application/json')
+            && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
         const content = path === '/sprava-tymu' && upstream.ok
           ? brandStaffPage(await upstream.text()) : Buffer.from(await upstream.arrayBuffer());
-        res.writeHead(upstream.status, { 'Content-Type': `${type ?? 'application/json'}; charset=utf-8` });
+        res.writeHead(upstream.status, { 'Content-Type': type?.startsWith('image/') ? type : `${type ?? 'application/json'}; charset=utf-8` });
         return res.end(content);
       }
 
@@ -469,6 +578,7 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'POST /api/integration/confirm-reservation':
         case 'POST /api/integration/reservation-payment':
         case 'POST /api/integration/customer-reservations':
+        case 'POST /api/integration/driver-areas':
         case 'POST /api/integration/availability':
         case 'POST /api/integration/web-bookings':
         case 'POST /api/integration/bookings': {
@@ -478,6 +588,11 @@ export function createApp(filename, accounts, publicUrl = null, {
           const body = await readJson(req);
           const currentTime = clock();
           store.expireHolds(currentTime);
+          if (path.endsWith('/driver-areas')) {
+            const allowed = JSON.parse(driverList(body.drivers));
+            return send(res, 200, { drivers: store.planning().filter(({ driver }) => allowed.includes(driver))
+              .map(({ driver, areas }) => ({ driver, areas })) });
+          }
           const phone = body.phone;
           const demo = phone === demoPhone;
           const checkPhone = () => {
@@ -868,11 +983,133 @@ export function createApp(filename, accounts, publicUrl = null, {
             availability: store.dayAvailability(day).get(user.username) ?? null,
             shifts: store.dayShifts(user.username, start, end),
             bookings: store.driverBookings(user.username, start, end),
+            requests: store.shiftRequests(user.username, clock()).filter((request) => request.startAt < end && request.endAt > start),
+          });
+        }
+        case 'GET /api/driver-shift-capacity': {
+          requireRole(user, 'driver');
+          const { day, start, end } = calendarBounds(query);
+          return await withFleetLock(async () => {
+            const [vehicles, drivers] = await Promise.all([fleet(), activeDrivers()]);
+            const planning = new Map(store.planning().map((entry) => [entry.driver, entry]));
+            const profile = planning.get(user.username);
+            const names = new Map(drivers.map(({ username, name }) => [username, name]));
+            const shifts = store.calendarShifts(start, end);
+            const pending = store.shiftRequests(null, clock()).filter((request) =>
+              request.driver !== user.username && request.status === 'pending' && request.kind !== 'remove');
+            const now = new Date(Math.ceil(Date.parse(clock()) / 60000) * 60000).toISOString();
+            const from = now > start ? now : start;
+            const assigned = vehicles.filter((vehicle) => vehicle.drivers.some(({ username }) => username === user.username));
+            const areas = dispatchBases.filter(({ id }) => profile?.areas.includes(id)).map(({ id, name }) => ({
+              id, name,
+              shifts: shifts.filter(({ driver }) => driver !== user.username && planning.get(driver)?.areas.includes(id))
+                .map(({ driver, startAt, endAt }) => ({ name: names.get(driver) ?? driver, startAt, endAt })),
+              pending: pending.filter(({ driver }) => planning.get(driver)?.areas.includes(id))
+                .flatMap((request) => (request.kind === 'day' ? request.payload.intervals : [request])
+                  .filter((interval) => interval.startAt < end && interval.endAt > start)
+                  .map(({ startAt, endAt }) => ({ name: names.get(request.driver) ?? request.driver, startAt, endAt }))),
+              vehicles: assigned.map(({ id: vehicleId, name: vehicleName, plate, unavailable }) => {
+                const busy = shifts.filter((shift) => shift.driver === user.username
+                  || shift.vehicleId === vehicleId || shift.vehicleId === null)
+                  .map(({ startAt, endAt }) => ({ busyFrom: startAt, endAt }));
+                return {
+                  name: vehicleName, plate, unavailable,
+                  free: !unavailable && from < end
+                    ? freeIntervals([{ startAt: from, endAt: end }], busy, from, end) : [],
+                };
+              }),
+            }));
+            return send(res, 200, { date: day, baseConfigured: Boolean(profile?.baseId), areas });
           });
         }
         case 'GET /api/shifts':
           requireRole(user, 'driver');
           return send(res, 200, store.shifts(user.username));
+        case 'GET /api/shift-requests':
+          requireRole(user, 'driver');
+          return send(res, 200, store.shiftRequests(user.username, clock()));
+        case 'GET /api/owner-shift-requests': {
+          requireRole(user, 'owner');
+          const names = new Map((await activeDrivers()).map(({ username, name }) => [username, name]));
+          return send(res, 200, store.shiftRequests(null, clock()).filter(({ status }) => status === 'pending')
+            .map((request) => ({ ...request, name: names.get(request.driver) ?? request.driver })));
+        }
+        case 'GET /api/fleet-status': {
+          requireRole(user, 'owner');
+          return await withFleetLock(async () => send(res, 200, {
+            vehicles: await fleet(), shifts: fleetShifts(),
+            local: !staff, drivers: await activeDrivers(),
+          }));
+        }
+        case 'PUT /api/local-fleet': {
+          requireRole(user, 'owner');
+          if (staff) throw new HttpError(403, 'Vozidla spravujte v propojené správě týmu.');
+          const body = await readJson(req);
+          const id = body.id === undefined ? `local-${randomBytes(12).toString('hex')}` : text(body.id, 'Vozidlo', 80);
+          const name = text(body.name, 'Název vozidla', 40);
+          const plate = text(body.plate, 'SPZ', 15).toUpperCase();
+          if (!Array.isArray(body.drivers) || body.drivers.some((driver) => typeof driver !== 'string')
+              || new Set(body.drivers).size !== body.drivers.length) throw new HttpError(400, 'Vyberte platné řidiče.');
+          return await withFleetLock(async () => {
+            const drivers = await activeDrivers();
+            if (body.drivers.some((username) => !drivers.some((driver) => driver.username === username))) {
+              throw new HttpError(400, 'Vyberte platné řidiče.');
+            }
+            if (body.id !== undefined && !store.localVehicles().some((vehicle) => vehicle.id === id)) {
+              throw new HttpError(404, 'Vozidlo nebylo nalezeno.');
+            }
+            const result = store.saveLocalVehicle(id, name, plate, body.drivers, clock());
+            if (result.status === 'duplicate') throw new HttpError(409, 'Vozidlo s touto SPZ již existuje.');
+            if (result.status === 'assigned') throw new HttpError(409, 'Přiřazení používá budoucí směna. Nejprve změňte směnu.');
+            return send(res, 200, { id });
+          });
+        }
+        case 'POST /api/local-fleet/remove': {
+          requireRole(user, 'owner');
+          if (staff) throw new HttpError(403, 'Vozidla spravujte v propojené správě týmu.');
+          const { id } = await readJson(req);
+          if (typeof id !== 'string' || !id) throw new HttpError(400, 'Vyberte vozidlo.');
+          return await withFleetLock(async () => {
+            const result = store.removeLocalVehicle(id, clock());
+            if (result.status === 'missing') throw new HttpError(404, 'Vozidlo nebylo nalezeno.');
+            if (result.status === 'assigned') throw new HttpError(409, 'Vozidlo používá budoucí směna. Nejprve změňte směnu.');
+            return send(res, 204);
+          });
+        }
+        case 'PUT /api/fleet-status': {
+          requireRole(user, 'owner');
+          const body = await readJson(req);
+          if (typeof body.vehicleId !== 'string' || typeof body.unavailable !== 'boolean') {
+            throw new HttpError(400, 'Vyberte vozidlo a jeho stav.');
+          }
+          return await withFleetLock(async () => {
+            if (!(await fleet()).some(({ id }) => id === body.vehicleId)) throw new HttpError(404, 'Vozidlo nebylo nalezeno.');
+            store.setVehicleUnavailable(body.vehicleId, body.unavailable);
+            return send(res, 200, { affected: fleetShifts().filter(({ vehicleId }) => vehicleId === body.vehicleId) });
+          });
+        }
+        case 'POST /api/owner-shift-requests/decision': {
+          requireRole(user, 'owner');
+          const body = await readJson(req);
+          if (!Number.isSafeInteger(body.id) || body.id < 1 || typeof body.approved !== 'boolean') {
+            throw new HttpError(400, 'Vyberte žádost a rozhodnutí.');
+          }
+          return await withFleetLock(async () => {
+            const request = store.shiftRequest(body.id);
+            if (!request || request.status !== 'pending') shiftProblem('missing');
+            if (body.approved && request.kind !== 'remove' &&
+                (request.kind !== 'day' || request.payload.intervals.length)) {
+              if (!(await activeDrivers()).some(({ username }) => username === request.driver)) {
+                throw new HttpError(409, 'Zaměstnanec již není aktivní.');
+              }
+              await assignedVehicle(request.driver, body.vehicleId);
+            }
+            const result = store.decideShiftRequest(body.id, body.approved, body.vehicleId, clock());
+            if (result === false) throw new HttpError(409, 'Změna by nepokryla přidělenou rezervaci.');
+            if (!['approved', 'rejected'].includes(result.status)) shiftProblem(result.status);
+            return send(res, 200, result);
+          });
+        }
         case 'PUT /api/driver-calendar': {
           requireRole(user, 'driver');
           const body = await readJson(req);
@@ -886,11 +1123,10 @@ export function createApp(filename, accounts, publicUrl = null, {
           const { ranges } = body;
           const mode = ranges.length ? body.mode :
             ({ available: 'off', unavailable: 'all-day' }[body.mode] ?? body.mode);
-          if (!store.replaceDayShifts(user.username, bounds, editableFrom, intervals,
-            { mode, ranges: ranges.map(({ from, to }) => ({ from, to })) })) {
-            throw new HttpError(409, 'Dostupnost nebyla změněna: musí pokrývat celý čas již přidělených rezervací.');
-          }
-          return send(res, 204);
+          store.createShiftRequest(user.username, 'day', bounds.start, bounds.end,
+            { day: bounds.day, mode, ranges: ranges.map(({ from, to }) => ({ from, to })), intervals }, clock());
+          const notice = await notifyShift(user.name, `dostupnost na ${bounds.day}`);
+          return send(res, 204, undefined, notice.smsWarning ? { 'X-Shift-Sms-Warning': '1' } : {});
         }
         case 'POST /api/driver-calendar/copy': {
           requireRole(user, 'driver');
@@ -906,7 +1142,9 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           const driver = user.username;
           const shifts = store.dayShifts(driver, source.start, source.end);
-          const saved = store.dayAvailability(source.day).get(driver);
+          const pending = store.shiftRequests(driver, clock()).find((request) =>
+            request.kind === 'day' && request.startAt === source.start && request.status === 'pending');
+          const saved = pending?.payload ?? store.dayAvailability(source.day).get(driver);
           if (!saved && !shifts.length) throw new HttpError(400, 'Ve zdrojovém dni není uložená dostupnost ani směna.');
           const pattern = saved ?? availabilityFromShifts(shifts, source.start, source.end);
           const copied = [];
@@ -920,22 +1158,28 @@ export function createApp(filename, accounts, publicUrl = null, {
               skipped.push({ date: target.day, reason: error.message });
               continue;
             }
-            if (store.replaceDayShifts(driver, target, target.start, intervals, pattern)) copied.push(target.day);
-            else skipped.push({ date: target.day, reason: 'Den zůstal beze změny: nová dostupnost by nepokryla přidělenou rezervaci.' });
+            store.createShiftRequest(driver, 'day', target.start, target.end, {
+              day: target.day, mode: pattern.mode, ranges: pattern.ranges, intervals,
+            }, clock());
+            copied.push(target.day);
           }
-          return send(res, 200, { copied, skipped });
+          const notice = copied.length ? await notifyShift(user.name,
+            `zkopírovaná dostupnost do ${copied.length} dnů (${copied[0]} až ${copied.at(-1)})`) : {};
+          return send(res, 200, { copied, skipped, ...notice });
         }
         case 'POST /api/shifts': {
           requireRole(user, 'driver');
           const body = await readJson(req);
           const start = timestamp(body.startAt, 'Začátek směny');
           const end = timestamp(body.endAt, 'Konec směny');
-          if (start <= new Date().toISOString() || end <= start) {
+          if (start <= clock() || end <= start) {
             throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
           }
-          const shift = store.addShift(user.username, start, end);
-          if (!shift) throw new HttpError(409, 'Směna se překrývá s již naplánovanou směnou.');
-          return send(res, 201, shift);
+          const shift = store.createShiftRequest(user.username, 'add', start, end, {}, clock());
+          const format = new Intl.DateTimeFormat('cs-CZ', {
+            timeZone: 'Europe/Prague', dateStyle: 'short', timeStyle: 'short',
+          });
+          return send(res, 201, { ...shift, ...await notifyShift(user.name, `${format.format(new Date(start))}–${format.format(new Date(end))}`) });
         }
         case 'POST /api/owner-shifts': {
           requireRole(user, 'owner');
@@ -949,9 +1193,12 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (start <= clock() || end <= start) {
             throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
           }
-          const shift = store.addShift(driver, start, end);
-          if (!shift) throw new HttpError(409, 'Směna se překrývá s již naplánovanou směnou.');
-          return send(res, 201, shift);
+          return await withFleetLock(async () => {
+            await assignedVehicle(driver, body.vehicleId);
+            const result = store.addVehicleShift(driver, start, end, body.vehicleId);
+            if (!result.shift) shiftProblem(result.status);
+            return send(res, 201, result.shift);
+          });
         }
         case 'PUT /api/owner-shifts': {
           requireRole(user, 'owner');
@@ -966,26 +1213,33 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (start <= clock() || end <= start) {
             throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
           }
-          const result = store.replaceOwnerShift(body.id, driver, start, end, clock());
-          if (result.shift) return send(res, 200, result.shift);
-          if (result === false) {
-            throw new HttpError(409, 'Směnu nelze zkrátit ani převést: zaměstnanec by přišel o pokrytí přidělené rezervace.');
-          }
-          const errors = {
-            missing: 'Budoucí směna nebyla nalezena. Obnovte kalendář.',
-            overlap: 'U tohoto řidiče se upravená směna překrývá s jinou směnou.',
-          };
-          throw new HttpError(result.status === 'missing' ? 404 : 409, errors[result.status]);
+          return await withFleetLock(async () => {
+            await assignedVehicle(driver, body.vehicleId);
+            const result = store.replaceOwnerShift(body.id, driver, start, end, clock(), body.vehicleId);
+            if (result.shift) return send(res, 200, result.shift);
+            if (result === false) {
+              throw new HttpError(409, 'Směnu nelze zkrátit ani převést: zaměstnanec by přišel o pokrytí přidělené rezervace.');
+            }
+            shiftProblem(result.status);
+          });
         }
         default: {
           const match = route.match(/^DELETE \/api\/shifts\/([1-9]\d*)$/);
           if (match) {
             requireRole(user, 'driver');
             const id = Number(match[1]);
-            const result = Number.isSafeInteger(id) && store.removeShift(id, user.username, now);
-            if (result === 'removed') return send(res, 204);
-            if (result === 'booked') throw new HttpError(409, 'Směnu nelze zrušit: máte v ní přidělenou rezervaci.');
-            throw new HttpError(404, 'Budoucí směna nebyla nalezena.');
+            const shift = Number.isSafeInteger(id) && store.shiftById(id);
+            if (!shift || shift.driver !== user.username || shift.startAt <= clock()) shiftProblem('missing');
+            const request = store.createShiftRequest(user.username, 'remove', shift.startAt, shift.endAt, { id }, clock());
+            if (!request) shiftProblem('missing');
+            return send(res, 202, { ...request, ...await notifyShift(user.name, 'žádost o zrušení směny') });
+          }
+          const requestMatch = route.match(/^DELETE \/api\/shift-requests\/([1-9]\d*)$/);
+          if (requestMatch) {
+            requireRole(user, 'driver');
+            const id = Number(requestMatch[1]);
+            if (!Number.isSafeInteger(id) || !store.withdrawShiftRequest(id, user.username, clock())) shiftProblem('missing');
+            return send(res, 204);
           }
           throw new HttpError(404, 'Stránka nebo akce nebyla nalezena.');
         }

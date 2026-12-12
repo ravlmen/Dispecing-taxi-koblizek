@@ -24,6 +24,36 @@ export function openStore(filename) {
       end_at TEXT NOT NULL CHECK (end_at > start_at)
     ) STRICT;
     CREATE INDEX IF NOT EXISTS shifts_driver_start ON shifts (driver, start_at);
+    CREATE TABLE IF NOT EXISTS shift_requests (
+      id INTEGER PRIMARY KEY,
+      driver TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind IN ('add', 'day', 'remove')),
+      start_at TEXT NOT NULL,
+      end_at TEXT NOT NULL,
+      payload TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'withdrawn')),
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS shift_requests_driver ON shift_requests (driver, start_at, status);
+    CREATE TABLE IF NOT EXISTS unavailable_vehicles (
+      vehicle_id TEXT PRIMARY KEY
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS fleet_lock (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      token TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS local_vehicles (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      plate TEXT NOT NULL UNIQUE
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS local_vehicle_drivers (
+      vehicle_id TEXT NOT NULL,
+      driver TEXT NOT NULL,
+      PRIMARY KEY (vehicle_id, driver)
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS day_availability (
       driver TEXT NOT NULL,
       day TEXT NOT NULL,
@@ -57,6 +87,9 @@ export function openStore(filename) {
   db.exec('BEGIN IMMEDIATE');
   try {
     const columns = db.prepare('PRAGMA table_info(bookings)').all();
+    const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all();
+    if (!shiftColumns.some(({ name }) => name === 'vehicle_id')) db.exec('ALTER TABLE shifts ADD COLUMN vehicle_id TEXT');
+    db.exec('CREATE INDEX IF NOT EXISTS shifts_vehicle_time ON shifts (vehicle_id, start_at, end_at)');
     if (!columns.some(({ name }) => name === 'driver')) db.exec('ALTER TABLE bookings ADD COLUMN driver TEXT');
     if (!columns.some(({ name }) => name === 'end_at')) db.exec('ALTER TABLE bookings ADD COLUMN end_at TEXT');
     if (!columns.some(({ name }) => name === 'dropoff_at')) db.exec('ALTER TABLE bookings ADD COLUMN dropoff_at TEXT');
@@ -95,6 +128,7 @@ export function openStore(filename) {
     SELECT s.driver FROM shifts AS s
     LEFT JOIN driver_priority AS priority ON priority.username = s.driver
     WHERE s.start_at <= :start AND s.end_at >= :end
+      AND NOT EXISTS (SELECT 1 FROM unavailable_vehicles AS v WHERE v.vehicle_id = s.vehicle_id)
       AND (:allowed IS NULL OR s.driver IN (SELECT value FROM json_each(:allowed)))
       AND (:allowed IS NOT NULL OR s.driver IN (SELECT value FROM json_each(:legacy))
            OR EXISTS (SELECT 1 FROM drivers AS d WHERE d.username = s.driver))
@@ -127,6 +161,7 @@ export function openStore(filename) {
       AND json_extract(plan.value, '$.start') > :now
       AND s.start_at <= json_extract(plan.value, '$.start')
       AND s.end_at >= json_extract(plan.value, '$.end')
+      AND NOT EXISTS (SELECT 1 FROM unavailable_vehicles AS v WHERE v.vehicle_id = s.vehicle_id)
       AND ${noOverlap('s.driver', "json_extract(plan.value, '$.start')", "json_extract(plan.value, '$.end')", ':source')}
     ORDER BY priority.position IS NULL, priority.position,
       CASE WHEN NOT EXISTS (SELECT 1 FROM driver_priority)
@@ -189,6 +224,7 @@ export function openStore(filename) {
         SELECT 1 FROM shifts AS s WHERE s.driver = :driver
           AND s.start_at <= COALESCE(:start, target.busy_from, target.pickup_at)
           AND s.end_at >= COALESCE(:end, target.end_at)
+          AND NOT EXISTS (SELECT 1 FROM unavailable_vehicles AS v WHERE v.vehicle_id = s.vehicle_id)
       )
       AND ${noOverlap(':driver', 'COALESCE(:start, target.busy_from, target.pickup_at)', 'COALESCE(:end, target.end_at)', 'target.source')}
     RETURNING id, driver
@@ -257,25 +293,14 @@ export function openStore(filename) {
     FROM shifts WHERE driver = ? AND start_at < ? AND end_at > ? ORDER BY start_at, id
   `);
   const calendarShifts = db.prepare(`
-    SELECT id, driver, start_at AS startAt, end_at AS endAt
+    SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
     FROM shifts WHERE start_at < ? AND end_at > ? ORDER BY start_at, id
   `);
-  const addShift = db.prepare(`
-    INSERT INTO shifts (driver, start_at, end_at)
-    SELECT ?, ?, ?
-    WHERE NOT EXISTS (
-      SELECT 1 FROM shifts WHERE driver = ? AND start_at < ? AND end_at > ?
-    )
-    RETURNING id, start_at AS startAt, end_at AS endAt
-  `);
-  const ownerShift = db.prepare('SELECT id, driver, start_at AS startAt, end_at AS endAt FROM shifts WHERE id = ?');
-  const overlappingOwnerShift = db.prepare(`
-    SELECT 1 FROM shifts WHERE driver = ? AND id <> ? AND start_at < ? AND end_at > ? LIMIT 1
-  `);
+  const ownerShift = db.prepare('SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId FROM shifts WHERE id = ?');
   const updateOwnerShift = db.prepare(`
-    UPDATE shifts SET driver = ?, start_at = ?, end_at = ?
+    UPDATE shifts SET driver = ?, start_at = ?, end_at = ?, vehicle_id = ?
     WHERE id = ? AND start_at > ?
-    RETURNING id, driver, start_at AS startAt, end_at AS endAt
+    RETURNING id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
   `);
   const shiftBookingWithoutCoverage = db.prepare(`
     SELECT b.id FROM bookings AS b
@@ -287,12 +312,51 @@ export function openStore(filename) {
       )
     LIMIT 1
   `);
-  const touchingShifts = db.prepare(`
-    SELECT id, start_at AS startAt, end_at AS endAt
-    FROM shifts WHERE driver = ? AND start_at <= ? AND end_at >= ?
-  `);
   const deleteShift = db.prepare('DELETE FROM shifts WHERE id = ?');
-  const insertShift = db.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
+  const insertVehicleShift = db.prepare(`INSERT INTO shifts (driver, start_at, end_at, vehicle_id)
+    VALUES (?, ?, ?, ?) RETURNING id, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId`);
+  const fleetConflict = db.prepare(`
+    SELECT 1 FROM shifts WHERE id <> ? AND driver <> ? AND start_at < ? AND end_at > ?
+      AND (vehicle_id IS NULL OR vehicle_id = ?) LIMIT 1
+  `);
+  const knownFleetConflict = db.prepare(`
+    SELECT 1 FROM shifts WHERE id <> ? AND driver <> ? AND start_at < ? AND end_at > ?
+      AND vehicle_id = ? LIMIT 1
+  `);
+  const driverConflict = db.prepare(`SELECT 1 FROM shifts WHERE driver = ? AND id <> ?
+    AND start_at < ? AND end_at > ? LIMIT 1`);
+  const unavailableVehicle = db.prepare('SELECT 1 FROM unavailable_vehicles WHERE vehicle_id = ?');
+  const futureVehicleShifts = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
+    FROM shifts WHERE end_at > ? ORDER BY start_at, id`);
+  const requestSelect = `SELECT id, driver, kind, start_at AS startAt, end_at AS endAt, payload,
+    status, created_at AS createdAt, decided_at AS decidedAt FROM shift_requests`;
+  const getRequest = db.prepare(`${requestSelect} WHERE id = ?`);
+  const requests = db.prepare(`${requestSelect} WHERE (? IS NULL OR driver = ?) AND end_at > ?
+    ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, start_at, id`);
+  const insertRequest = db.prepare(`INSERT INTO shift_requests (driver, kind, start_at, end_at, payload, created_at)
+    VALUES (?, ?, ?, ?, ?, ?) RETURNING id`);
+  const updateRequest = db.prepare(`UPDATE shift_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`);
+  const supersedeDayRequest = db.prepare(`UPDATE shift_requests SET status = 'withdrawn', decided_at = ?
+    WHERE driver = ? AND kind = 'day' AND start_at = ? AND status = 'pending'`);
+  const daySnapshot = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
+    FROM shifts WHERE driver = ? AND start_at < ? AND end_at > ? ORDER BY start_at, id`);
+  const touchingSnapshot = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
+    FROM shifts WHERE driver = ? AND start_at <= ? AND end_at >= ? ORDER BY start_at, id`);
+  const addUnavailableVehicle = db.prepare('INSERT OR IGNORE INTO unavailable_vehicles (vehicle_id) VALUES (?)');
+  const removeUnavailableVehicle = db.prepare('DELETE FROM unavailable_vehicles WHERE vehicle_id = ?');
+  const acquireFleetLock = db.prepare(`INSERT INTO fleet_lock (id, token, expires_at) VALUES (1, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET token = excluded.token, expires_at = excluded.expires_at
+    WHERE fleet_lock.expires_at <= ? RETURNING token`);
+  const releaseFleetLock = db.prepare('DELETE FROM fleet_lock WHERE id = 1 AND token = ?');
+  const localVehicles = db.prepare('SELECT id, name, plate FROM local_vehicles ORDER BY name, id');
+  const localVehicle = db.prepare('SELECT id, name, plate FROM local_vehicles WHERE id = ?');
+  const localVehiclePlate = db.prepare('SELECT id FROM local_vehicles WHERE plate = ?');
+  const localDrivers = db.prepare('SELECT driver FROM local_vehicle_drivers WHERE vehicle_id = ? ORDER BY driver');
+  const upsertLocalVehicle = db.prepare(`INSERT INTO local_vehicles (id, name, plate) VALUES (?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET name = excluded.name, plate = excluded.plate`);
+  const clearLocalDrivers = db.prepare('DELETE FROM local_vehicle_drivers WHERE vehicle_id = ?');
+  const insertLocalDriver = db.prepare('INSERT INTO local_vehicle_drivers (vehicle_id, driver) VALUES (?, ?)');
+  const deleteLocalVehicle = db.prepare('DELETE FROM local_vehicles WHERE id = ?');
   const savedAvailability = db.prepare('SELECT driver, mode, ranges FROM day_availability WHERE day = ?');
   const overviewShifts = db.prepare(`
     SELECT driver, start_at AS startAt, end_at AS endAt FROM shifts
@@ -318,7 +382,6 @@ export function openStore(filename) {
       )
     LIMIT 1
   `);
-  const getFutureShift = db.prepare('SELECT id FROM shifts WHERE id = ? AND driver = ? AND start_at > ?');
   const removeShift = db.prepare(`
     DELETE FROM shifts WHERE id = ? AND driver = ? AND start_at > ?
       AND NOT EXISTS (
@@ -356,6 +419,16 @@ export function openStore(filename) {
       db.exec('ROLLBACK');
       throw error;
     }
+  }
+
+  const requestRecord = (row) => row && { ...row, payload: JSON.parse(row.payload) };
+  const requestSnapshot = (driver, start, end) => daySnapshot.all(driver, end, start);
+  function vehicleProblem(driver, start, end, vehicleId, excludeId = 0, allowUnknown = false) {
+    if (!vehicleId || unavailableVehicle.get(vehicleId)) return 'vehicle-unavailable';
+    if (driverConflict.get(driver, excludeId, end, start)) return 'overlap';
+    const conflicts = allowUnknown ? knownFleetConflict : fleetConflict;
+    if (conflicts.get(excludeId, driver, end, start, vehicleId)) return 'vehicle-conflict';
+    return null;
   }
 
   return {
@@ -465,19 +538,143 @@ export function openStore(filename) {
     }),
     addDriver: (username, name, digest) => addDriver.get(username, name, digest),
     shifts: (driver) => shifts.all(driver),
+    shiftById: (id) => ownerShift.get(id),
     dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),
+    shiftRequests: (driver, now) => requests.all(driver, driver, now).map(requestRecord),
+    shiftRequest: (id) => requestRecord(getRequest.get(id)),
+    acquireFleetLock: (token, now, expiresAt) => Boolean(acquireFleetLock.get(token, expiresAt, now)),
+    releaseFleetLock: (token) => releaseFleetLock.run(token).changes === 1,
+    vehicleShifts: (now) => futureVehicleShifts.all(now),
+    vehicleUnavailable: (id) => Boolean(unavailableVehicle.get(id)),
+    localVehicles: () => localVehicles.all().map((vehicle) => ({
+      ...vehicle, usernames: localDrivers.all(vehicle.id).map(({ driver }) => driver),
+    })),
+    saveLocalVehicle: (id, name, plate, usernames, now) => write(() => {
+      const current = localVehicle.get(id);
+      const duplicate = localVehiclePlate.get(plate);
+      if (duplicate && duplicate.id !== id) return { status: 'duplicate' };
+      const removed = current ? localDrivers.all(id).map(({ driver }) => driver).filter((driver) => !usernames.includes(driver)) : [];
+      if (futureVehicleShifts.all(now).some((shift) =>
+        (shift.vehicleId === id && !usernames.includes(shift.driver))
+        || (!shift.vehicleId && removed.includes(shift.driver)))) return { status: 'assigned' };
+      upsertLocalVehicle.run(id, name, plate);
+      clearLocalDrivers.run(id);
+      for (const username of usernames) insertLocalDriver.run(id, username);
+      return { status: 'saved' };
+    }),
+    removeLocalVehicle: (id, now) => write(() => {
+      if (!localVehicle.get(id)) return { status: 'missing' };
+      if (futureVehicleShifts.all(now).some((shift) => shift.vehicleId === id
+        || (!shift.vehicleId && localDrivers.all(id).some(({ driver }) => driver === shift.driver)))) {
+        return { status: 'assigned' };
+      }
+      clearLocalDrivers.run(id);
+      deleteLocalVehicle.run(id);
+      removeUnavailableVehicle.run(id);
+      return { status: 'removed' };
+    }),
+    setVehicleUnavailable: (id, unavailable) => write(() => {
+      if (unavailable) addUnavailableVehicle.run(id);
+      else removeUnavailableVehicle.run(id);
+    }),
+    createShiftRequest: (driver, kind, start, end, payload, now) => write(() => {
+      if (kind === 'day') {
+        payload = { ...payload, snapshot: requestSnapshot(driver, start, end) };
+        supersedeDayRequest.run(now, driver, start);
+      }
+      if (kind === 'remove') {
+        const shift = ownerShift.get(payload.id);
+        if (!shift || shift.driver !== driver || shift.startAt <= now) return null;
+        payload = { shift };
+      }
+      const { id } = insertRequest.get(driver, kind, start, end, JSON.stringify(payload), now);
+      return requestRecord(getRequest.get(id));
+    }),
+    withdrawShiftRequest: (id, driver, now) => write(() => {
+      const request = getRequest.get(id);
+      if (!request || request.driver !== driver || request.status !== 'pending') return false;
+      updateRequest.run('withdrawn', now, id);
+      return true;
+    }),
+    decideShiftRequest: (id, approved, vehicleId, now) => write(() => {
+      const request = requestRecord(getRequest.get(id));
+      if (!request || request.status !== 'pending') return { status: 'missing' };
+      if (!approved) {
+        updateRequest.run('rejected', now, id);
+        return { status: 'rejected' };
+      }
+      const { driver, kind, startAt: start, endAt: end, payload } = request;
+      if (end <= now) return { status: 'expired' };
+      if (kind === 'add') {
+        if (start <= now) return { status: 'expired' };
+        const problem = vehicleProblem(driver, start, end, vehicleId);
+        if (problem) return { status: problem };
+        insertVehicleShift.get(driver, start, end, vehicleId);
+        clearAvailability.run(driver, end, start);
+      } else if (kind === 'remove') {
+        const current = ownerShift.get(payload.shift.id);
+        if (!current || JSON.stringify(current) !== JSON.stringify(payload.shift) || current.startAt <= now) {
+          return { status: 'changed' };
+        }
+        if (!removeShift.get(current.id, driver, now)) return { status: 'booked' };
+        clearAvailability.run(driver, current.endAt, current.startAt);
+      } else {
+        if (JSON.stringify(requestSnapshot(driver, start, end)) !== JSON.stringify(payload.snapshot)) return { status: 'changed' };
+        const existing = touchingSnapshot.all(driver, end, start);
+        const editableFrom = start < now ? new Date(Math.ceil(Date.parse(now) / 60000) * 60000).toISOString() : start;
+        if (editableFrom >= end) return { status: 'expired' };
+        const intervals = payload.intervals.filter((item) => item.endAt > editableFrom)
+          .map((item) => ({ ...item, startAt: item.startAt < editableFrom ? editableFrom : item.startAt, vehicleId }));
+        if (intervals.length && (!vehicleId || unavailableVehicle.get(vehicleId))) return { status: 'vehicle-unavailable' };
+        if (intervals.some((item) => fleetConflict.get(0, driver, item.endAt, item.startAt, vehicleId))) {
+          return { status: 'vehicle-conflict' };
+        }
+        const next = [...intervals];
+        for (const shift of existing) {
+          if (shift.startAt < editableFrom) next.push({ startAt: shift.startAt,
+            endAt: shift.endAt < editableFrom ? shift.endAt : editableFrom, vehicleId: shift.vehicleId });
+          if (shift.endAt > end) next.push({ startAt: end, endAt: shift.endAt, vehicleId: shift.vehicleId });
+        }
+        next.sort((a, b) => a.startAt.localeCompare(b.startAt));
+        const merged = [];
+        for (const interval of next) {
+          const previous = merged.at(-1);
+          if (previous && previous.endAt === interval.startAt && previous.vehicleId === interval.vehicleId) {
+            previous.endAt = interval.endAt;
+          } else merged.push({ ...interval });
+        }
+        const sameShift = (a, b) => a.startAt === b.startAt && a.endAt === b.endAt && a.vehicleId === b.vehicleId;
+        for (const shift of existing) {
+          if (!merged.some((interval) => sameShift(shift, interval))) deleteShift.run(shift.id);
+        }
+        for (const interval of merged) {
+          if (!existing.some((shift) => sameShift(shift, interval))) {
+            insertVehicleShift.get(driver, interval.startAt, interval.endAt, interval.vehicleId);
+          }
+        }
+        if (uncoveredBooking.get(driver, end, editableFrom)) return false;
+        saveAvailability.run(driver, payload.day, start, end, payload.mode, JSON.stringify(payload.ranges));
+      }
+      updateRequest.run('approved', now, id);
+      return { status: 'approved' };
+    }),
+    addVehicleShift: (driver, start, end, vehicleId) => write(() => {
+      const problem = vehicleProblem(driver, start, end, vehicleId);
+      if (problem) return { status: problem };
+      const shift = insertVehicleShift.get(driver, start, end, vehicleId);
+      clearAvailability.run(driver, end, start);
+      return { shift };
+    }),
     dayAvailability: (day) => new Map(savedAvailability.all(day).map(({ driver, mode, ranges }) =>
       [driver, { mode, ranges: JSON.parse(ranges) }])),
-    addShift: (driver, start, end) => write(() => {
-      const shift = addShift.get(driver, start, end, driver, end, start);
-      if (shift) clearAvailability.run(driver, end, start);
-      return shift;
-    }),
-    replaceOwnerShift: (id, driver, start, end, now) => write(() => {
+    replaceOwnerShift: (id, driver, start, end, now, vehicleId) => write(() => {
       const current = ownerShift.get(id);
       if (!current || current.startAt <= now) return { status: 'missing' };
-      if (overlappingOwnerShift.get(driver, id, end, start)) return { status: 'overlap' };
-      const shift = updateOwnerShift.get(driver, start, end, id, now);
+      const migration = current.vehicleId === null && current.driver === driver
+        && current.startAt === start && current.endAt === end;
+      const problem = vehicleProblem(driver, start, end, vehicleId, id, migration);
+      if (problem) return { status: problem };
+      const shift = updateOwnerShift.get(driver, start, end, vehicleId, id, now);
       if (!shift) return { status: 'missing' };
       if (shiftBookingWithoutCoverage.get(current.driver, current.startAt, current.endAt)) {
         return false;
@@ -485,43 +682,6 @@ export function openStore(filename) {
       clearAvailability.run(current.driver, current.endAt, current.startAt);
       clearAvailability.run(driver, end, start);
       return { shift };
-    }),
-    replaceDayShifts(driver, { day, start: dayStart, end }, start, intervals, { mode, ranges }) {
-      return write(() => {
-        const existing = touchingShifts.all(driver, end, start);
-        const next = [...intervals];
-        for (const shift of existing) {
-          if (shift.startAt < start) next.push({ startAt: shift.startAt, endAt: start });
-          if (shift.endAt > end) next.push({ startAt: end, endAt: shift.endAt });
-        }
-        next.sort((a, b) => a.startAt.localeCompare(b.startAt));
-        const merged = [];
-        for (const interval of next) {
-          const previous = merged.at(-1);
-          if (!previous || previous.endAt < interval.startAt) merged.push({ ...interval });
-          else if (previous.endAt < interval.endAt) previous.endAt = interval.endAt;
-        }
-        const sameRange = (a, b) => a.startAt === b.startAt && a.endAt === b.endAt;
-        for (const interval of merged) {
-          if (!existing.some((shift) => sameRange(shift, interval))) {
-            insertShift.run(driver, interval.startAt, interval.endAt);
-          }
-        }
-        for (const shift of existing) {
-          if (!merged.some((interval) => sameRange(shift, interval))) deleteShift.run(shift.id);
-        }
-        if (uncoveredBooking.get(driver, end, start)) return false;
-        saveAvailability.run(driver, day, dayStart, end, mode, JSON.stringify(ranges));
-        return true;
-      });
-    },
-    removeShift: (id, driver, now) => write(() => {
-      const shift = removeShift.get(id, driver, now);
-      if (shift) {
-        clearAvailability.run(driver, shift.endAt, shift.startAt);
-        return 'removed';
-      }
-      return getFutureShift.get(id, driver, now) ? 'booked' : 'missing';
     }),
     close: () => db.close(),
   };

@@ -10,6 +10,7 @@ import { addMinutes, calendarPeriod, hoursOn, localDay, pragueInstants, shiftDay
 import { createApp } from '../src/server.js';
 import { createStaffClient } from '../src/staff.js';
 import { createServer } from 'node:http';
+import { randomBytes } from 'node:crypto';
 
 const accounts = new Map([
   ['owner', { role: 'owner', name: 'Owner', code: 'test-owner' }],
@@ -18,7 +19,25 @@ const accounts = new Map([
 ]);
 
 async function listen(t, filename = ':memory:', publicUrl = null, options, testAccounts = accounts) {
-  const server = createApp(filename, testAccounts, publicUrl, options);
+  const upstreamStaff = options?.staff;
+  const staff = upstreamStaff && {
+    matches: upstreamStaff.matches,
+    async request(method, path, body, query) {
+      if (method === 'GET' && ['/api/dispatch-staff/directory', '/api/driver/vehicles'].includes(path)) {
+        const response = await upstreamStaff.request('GET', '/api/dispatch-staff/directory');
+        if (!response.ok) return response;
+        const directory = await response.json();
+        const drivers = directory.drivers.map((driver) => ({ ...driver, id: driver.id ?? `fixture-${driver.username}` }));
+        if (path === '/api/dispatch-staff/directory') return Response.json({ ...directory, drivers });
+        return Response.json({ vehicles: drivers.map((driver) => ({
+          id: `car-${driver.username}`, name: `Auto ${driver.name}`, plate: `TEST-${driver.username}`,
+          employees: [{ id: driver.id }],
+        })) });
+      }
+      return upstreamStaff.request(method, path, body, query);
+    },
+  };
+  const server = createApp(filename, testAccounts, publicUrl, { ...options, ...(staff ? { staff } : {}) });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const close = async () => {
@@ -45,7 +64,65 @@ async function listen(t, filename = ':memory:', publicUrl = null, options, testA
     assert.equal((await response.json()).user.role, testAccounts.get(username).role);
     return response.headers.get('set-cookie').split(';')[0];
   };
-  return { request, login, close, base };
+  let ownerSession;
+  const ownerCookie = () => {
+    ownerSession ??= login([...testAccounts].find(([, account]) => account.role === 'owner')[0]);
+    return ownerSession;
+  };
+  async function vehicleFor(username) {
+    const cookie = await ownerCookie();
+    const fleet = await (await request('/api/fleet-status', { cookie })).json();
+    const existing = fleet.vehicles.find((vehicle) => vehicle.drivers.some((driver) => driver.username === username));
+    if (existing) return existing.id;
+    assert.equal(fleet.local, true);
+    const created = await request('/api/local-fleet', { method: 'PUT', cookie, body: {
+      name: `Auto ${username}`, plate: `T${randomBytes(6).toString('hex')}`, drivers: [username],
+    } });
+    assert.equal(created.status, 200);
+    return (await created.json()).id;
+  }
+  async function approveEntry(entry) {
+    const cookie = await ownerCookie();
+    const needsVehicle = entry.kind !== 'remove' && (entry.kind !== 'day' || entry.payload.intervals.length);
+    const vehicleId = needsVehicle ? await vehicleFor(entry.driver) : undefined;
+    return request('/api/owner-shift-requests/decision', {
+      method: 'POST', cookie, body: { id: entry.id, approved: true, ...(vehicleId ? { vehicleId } : {}) },
+    });
+  }
+  async function schedule({ cookie, body }) {
+    const response = await request('/api/shifts', { method: 'POST', cookie, body });
+    if (!response.ok) return response;
+    const entry = await response.json();
+    const approved = await approveEntry(entry);
+    if (!approved.ok) return approved;
+    const shifts = await (await request('/api/shifts', { cookie })).json();
+    const shift = shifts.find((row) => row.startAt === body.startAt && row.endAt === body.endAt);
+    assert.ok(shift);
+    return Response.json(shift, { status: 201 });
+  }
+  async function saveDay({ cookie, body }) {
+    const response = await request('/api/driver-calendar', { method: 'PUT', cookie, body });
+    if (!response.ok) return response;
+    const calendar = await (await request(`/api/driver-calendar?date=${body.date}`, { cookie })).json();
+    const entry = calendar.requests.find((row) => row.kind === 'day' && row.status === 'pending'
+      && row.payload.day === body.date);
+    const approved = await approveEntry(entry);
+    return approved.ok ? response : approved;
+  }
+  async function ownerShift({ method, cookie, body }) {
+    const response = await request('/api/session', { cookie });
+    const session = await response.json();
+    const validDriver = (await (await request('/api/drivers', { cookie: await ownerCookie() })).json())
+      .some(({ username }) => username === body.driver);
+    const vehicleId = session.user?.role === 'owner' && validDriver ? await vehicleFor(body.driver) : undefined;
+    const result = await request('/api/owner-shifts', {
+      method, cookie, body: { ...body, ...(vehicleId ? { vehicleId } : {}) },
+    });
+    if (!result.ok) return result;
+    const { vehicleId: ignored, ...shift } = await result.json();
+    return Response.json(shift, { status: result.status });
+  }
+  return { request, login, close, base, schedule, saveDay, ownerShift, approveEntry, vehicleFor };
 }
 
 const future = (hours) => new Date(Date.now() + hours * 3600000).toISOString();
@@ -84,6 +161,22 @@ test('driver base is self-editable but service areas are owner-only and persist 
   assert.deepEqual((await (await reopened.request('/api/driver-planning', { cookie: again })).json()).drivers, own);
 });
 
+test('area integration returns only requested driver permissions and requires its own key', async (t) => {
+  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const owner = await login('owner');
+  for (const [driver, areas] of [['driver1', ['pohori']], ['driver2', ['trebechovice']]]) {
+    assert.equal((await request('/api/driver-planning', { method: 'PUT', cookie: owner, body: { driver, baseId: 'pohori', areas } })).status, 204);
+  }
+  const query = (authorization, drivers) => request('/api/integration/driver-areas', {
+    method: 'POST', authorization, body: { drivers },
+  });
+  assert.equal((await query('Bearer wrong', ['driver1'])).status, 403);
+  assert.equal((await query('Bearer test-secret', [])).status, 400);
+  assert.deepEqual(await (await query('Bearer test-secret', ['driver1'])).json(), {
+    drivers: [{ driver: 'driver1', areas: ['pohori'] }],
+  });
+});
+
 test('a newly created telephone reservation triggers owner and assigned-employee SMS notifications', async (t) => {
   const day = localDay(Date.now());
   const smsCalls = [];
@@ -113,15 +206,15 @@ test('a newly created telephone reservation triggers owner and assigned-employee
     },
   };
   const clock = () => pragueInstants(`${day}T15:01`)[0];
-  const { request, login } = await listen(t, ':memory:', null, { staff, smsSender, clock });
+  const { request, login, ownerShift } = await listen(t, ':memory:', null, { staff, smsSender, clock });
   const owner = await login('owner');
   const pickupAt = pragueInstants(`${shiftDay(day)}T16:00`)[0];
   const startAt = addMinutes(pickupAt, -10);
   const endAt = addMinutes(pickupAt, 60);
-  assert.equal((await request('/api/owner-shifts', {
+  assert.equal((await ownerShift({
     method: 'POST', cookie: owner, body: { driver: 'driver1', startAt, endAt },
   })).status, 201);
-  assert.equal((await request('/api/owner-shifts', {
+  assert.equal((await ownerShift({
     method: 'POST', cookie: owner, body: { driver: 'driver2', startAt, endAt },
   })).status, 201);
 
@@ -158,6 +251,62 @@ test('a newly created telephone reservation triggers owner and assigned-employee
   assert.match(smsCalls[0].message, /rezervace byla zrušena/);
 });
 
+test('employee shift requests notify the owner and report SMS failures without losing requests', async (t) => {
+  const messages = [];
+  let fail = false;
+  const smsSender = {
+    configured: true,
+    send: async (to, message) => {
+      if (fail) throw new Error('test SMS failure');
+      messages.push({ to, message });
+    },
+  };
+  const { request, login } = await listen(t, ':memory:', null, { smsSender });
+  const driver = await login('driver1');
+  const date = tomorrow();
+  const startAt = slotsOn(date)[1];
+  const endAt = addMinutes(startAt, 60);
+  const add = (cookie, start, end) => request('/api/shifts', {
+    method: 'POST', cookie, body: { startAt: start, endAt: end },
+  });
+  const created = await add(driver, startAt, endAt);
+  assert.equal(created.status, 201);
+  assert.equal((await created.json()).smsWarning, undefined);
+  assert.equal(messages.length, 1);
+  assert.equal(messages[0].to, '+420777182346');
+  assert.match(messages[0].message, /Driver 1 odeslal žádost o směnu/);
+  assert.equal((await add(driver, endAt, startAt)).status, 400);
+  assert.equal(messages.length, 1);
+
+  const day = shiftDay(date);
+  const save = await request('/api/driver-calendar', {
+    method: 'PUT', cookie: driver, body: { date: day, mode: 'all-day', ranges: [] },
+  });
+  assert.equal(save.status, 204);
+  assert.match(messages.at(-1).message, new RegExp(day));
+  const target = shiftDay(day);
+  const copy = await request('/api/driver-calendar/copy', {
+    method: 'POST', cookie: driver, body: { sourceDate: day, dates: [target] },
+  });
+  assert.equal(copy.status, 200);
+  assert.match(messages.at(-1).message, new RegExp(target));
+  assert.equal(messages.length, 3);
+
+  fail = true;
+  const failed = await add(driver, addMinutes(startAt, 180), addMinutes(endAt, 180));
+  assert.equal(failed.status, 201);
+  assert.match((await failed.json()).smsWarning, /SMS majiteli se nepodařilo/);
+  assert.ok((await (await request('/api/shift-requests', { cookie: driver })).json())
+    .some((entry) => entry.startAt === addMinutes(startAt, 180) && entry.status === 'pending'));
+  assert.deepEqual(await (await request('/api/shifts', { cookie: driver })).json(), []);
+  const failedDay = shiftDay(target);
+  const failedSave = await request('/api/driver-calendar', {
+    method: 'PUT', cookie: driver, body: { date: failedDay, mode: 'all-day', ranges: [] },
+  });
+  assert.equal(failedSave.status, 204);
+  assert.equal(failedSave.headers.get('X-Shift-Sms-Warning'), '1');
+});
+
 test('public dispatcher assets expose area names but not precise base addresses', async (t) => {
   const { request } = await listen(t);
   const response = await request('/dispatch-bases.js');
@@ -169,14 +318,14 @@ test('public dispatcher assets expose area names but not precise base addresses'
 });
 
 test('owner can add future shifts for active drivers but drivers cannot use owner shift assignment', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, ownerShift } = await listen(t);
   const owner = await login('owner');
   const driver = await login('driver1');
   const startAt = future(48);
   const endAt = future(56);
-  const add = (cookie, body) => request('/api/owner-shifts', { method: 'POST', cookie, body });
+  const add = (cookie, body) => ownerShift({ method: 'POST', cookie, body });
 
-  assert.equal((await request('/api/owner-shifts', { method: 'POST', body: { driver: 'driver1', startAt, endAt } })).status, 401);
+  assert.equal((await ownerShift({ method: 'POST', body: { driver: 'driver1', startAt, endAt } })).status, 401);
   assert.equal((await add(driver, { driver: 'driver1', startAt, endAt })).status, 403);
   assert.equal((await add(owner, { driver: 'missing', startAt, endAt })).status, 400);
   assert.equal((await add(owner, { driver: 'driver1', startAt: 'invalid', endAt })).status, 400);
@@ -191,14 +340,14 @@ test('owner can add future shifts for active drivers but drivers cannot use owne
     ...booking(pickupAt), driver: 'driver1', startAt: future(51), endAt: future(53),
   } })).status, 201);
 
-  const replace = (body) => request('/api/owner-shifts', { method: 'PUT', cookie: owner, body: { id: 1, ...body } });
+  const replace = (body) => ownerShift({ method: 'PUT', cookie: owner, body: { id: 1, ...body } });
   const adjustedStart = future(50);
   assert.equal((await replace({ driver: 'driver1', startAt: adjustedStart, endAt })).status, 200);
   assert.equal((await replace({ driver: 'driver1', startAt: future(52), endAt })).status, 409);
   assert.equal((await replace({ driver: 'driver2', startAt, endAt })).status, 409);
   assert.equal((await add(owner, { driver: 'driver1', startAt: future(52), endAt: future(60) })).status, 409);
 
-  const date = localDay(startAt);
+  const date = localDay(adjustedStart);
   const calendar = await request(`/api/owner-calendar?date=${date}`, { cookie: owner }).then((response) => response.json());
   const shifts = calendar.drivers.find(({ username }) => username === 'driver1').shifts;
   assert.equal(shifts.length, 1);
@@ -209,7 +358,7 @@ test('owner can add future shifts for active drivers but drivers cannot use owne
 
 test('planned assignments enforce areas and own-base coverage at booking time, keeping DEMO isolated', async (t) => {
   const key = 'x'.repeat(32);
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: key });
+  const { request, login, schedule, saveDay } = await listen(t, ':memory:', null, { integrationKey: key });
   const owner = await login('owner');
   const drivers = ['driver1', 'driver2'];
   const date = tomorrow();
@@ -233,7 +382,7 @@ test('planned assignments enforce areas and own-base coverage at booking time, k
   });
   for (const username of drivers) {
     const cookie = await login(username);
-    assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: {
+    assert.equal((await schedule({ method: 'POST', cookie, body: {
       startAt: addMinutes(pickupAt, -55), endAt: addMinutes(pickupAt, 120),
     } })).status, 201);
   }
@@ -245,7 +394,7 @@ test('planned assignments enforce areas and own-base coverage at booking time, k
   await settings('driver1', ['trebechovice', 'pohori']);
   assert.deepEqual((await (await availability()).json()).slots, []);
   const firstDriver = await login('driver1');
-  assert.equal((await request('/api/driver-calendar', { method: 'PUT', cookie: firstDriver, body: {
+  assert.equal((await saveDay({ method: 'PUT', cookie: firstDriver, body: {
     date, mode: 'all-day', ranges: [],
   } })).status, 204);
   assert.deepEqual((await (await availability()).json()).slots, [pickupAt]);
@@ -299,14 +448,14 @@ test('planned assignments enforce areas and own-base coverage at booking time, k
 test('a planned card hold expires at the selected home-base departure, without marking payment paid', async (t) => {
   const pickupAt = addMinutes(slotsOn(tomorrow())[0], 12 * 60);
   let now = addMinutes(pickupAt, -130);
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const owner = await login('owner');
   const driver = await login('driver1');
   assert.equal((await request('/api/driver-planning', { method: 'PUT', cookie: owner, body: {
     driver: 'driver1', baseId: 'pohori', areas: ['trebechovice'],
   } })).status, 204);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: {
-    startAt: now, endAt: addMinutes(pickupAt, 150),
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: {
+    startAt: addMinutes(now, 1), endAt: addMinutes(pickupAt, 150),
   } })).status, 201);
   const call = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
@@ -336,13 +485,13 @@ test('a planned card hold expires at the selected home-base departure, without m
 
 test('verified website bookings use real capacity and retain taximeter pricing and contact email', async (t) => {
   const pickupAt = addMinutes(slotsOn(tomorrow())[0], 12 * 60);
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
   const owner = await login('owner');
   const driver = await login('driver1');
   await request('/api/driver-planning', { method: 'PUT', cookie: owner, body: {
     driver: 'driver1', baseId: 'pohori', areas: ['trebechovice'],
   } });
-  await request('/api/shifts', { method: 'POST', cookie: driver, body: {
+  await schedule({ method: 'POST', cookie: driver, body: {
     startAt: addMinutes(pickupAt, -100), endAt: addMinutes(pickupAt, 180),
   } });
   const data = { ...booking(pickupAt), phone: '420777111222', email: 'guest@example.cz',
@@ -394,7 +543,7 @@ test('telephone route calculation uses the saved base and protects driver identi
       });
     },
   };
-  const { request, login } = await listen(t, ':memory:', null, { staff });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { staff });
   const owner = await login('owner');
   const driver = await login('driver1');
   const plan = (cookie, body) => request('/api/phone-route-plan', { method: 'POST', cookie, body });
@@ -413,7 +562,7 @@ test('telephone route calculation uses the saved base and protects driver identi
   assert.equal(response.status, 200);
   assert.equal((await response.json()).baseId, 'pohori');
   assert.deepEqual(calls, [{ pickupCoords: body.pickupCoords, destinationCoords: body.destinationCoords, pickupAt, baseId: 'pohori', reserveMinutes: 10 }]);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: {
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: {
     startAt: addMinutes(pickupAt, -60), endAt: addMinutes(pickupAt, 400),
   } })).status, 201);
   const generated = await request('/api/phone-bookings', { method: 'POST', cookie: driver, body: {
@@ -442,6 +591,7 @@ test('telephone route calculation uses the saved base and protects driver identi
 test('shared staff management is owner-only and calendar login uses the existing driver identity', async (t) => {
   const key = 'x'.repeat(32);
   let version = 0;
+  let serviceAreas = { mode: 'nearest', polygons: {} };
   const upstream = createServer(async (req, res) => {
     assert.equal(req.headers['x-taxi-staff-authorization'], `Bearer ${key}`);
     res.setHeader('Content-Type', 'application/json');
@@ -461,6 +611,14 @@ test('shared staff management is owner-only and calendar login uses the existing
       res.setHeader('Content-Type', 'text/html');
       return res.end('<html><head><title>Zákaznická aplikace</title><link rel="icon" href="/taxi-koblizek-logo.png"></head></html>');
     }
+    if (req.url === '/api/driver/service-areas') {
+      if (req.method === 'PUT') serviceAreas = JSON.parse((await Array.fromAsync(req)).join(''));
+      return res.end(JSON.stringify(serviceAreas));
+    }
+    if (req.url === '/api/maps/tiles/10/557/346') {
+      res.setHeader('Content-Type', 'image/png');
+      return res.end(Buffer.from([137, 80, 78, 71]));
+    }
     assert.equal(req.url, '/api/driver/vehicles');
     assert.equal(req.method, 'POST');
     assert.deepEqual(JSON.parse((await Array.fromAsync(req)).join('')), { name: 'Test', plate: 'ABC' });
@@ -471,15 +629,20 @@ test('shared staff management is owner-only and calendar login uses the existing
   await once(upstream, 'listening');
   t.after(() => upstream.close());
   const staff = createStaffClient(`http://127.0.0.1:${upstream.address().port}`, key);
+  assert.equal(staff.matches('GET', '/api/maps/tiles/10/557/346'), true);
+  assert.equal(staff.matches('POST', '/api/maps/tiles/10/557/346'), false);
+  assert.equal(staff.matches('GET', '/api/maps/tiles/../test'), false);
   assert.equal(staff.matches('GET', '/api/dispatch-staff/sms-recipients'), false);
   assert.deepEqual(await (await staff.request('GET', '/api/dispatch-staff/sms-recipients')).json(), {
     drivers: [{ username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] }],
   });
-  const { request, login } = await listen(t, ':memory:', null, { staff });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { staff });
   const owner = await login('owner');
   assert.equal((await request('/sprava-tymu')).status, 401);
   const staffPage = await request('/sprava-tymu', { cookie: owner });
   assert.equal(staffPage.status, 200);
+  assert.match(staffPage.headers.get('content-security-policy'), /style-src 'self' 'unsafe-inline'/);
+  assert.match(staffPage.headers.get('content-security-policy'), /img-src 'self' data: https:\/\/api\.mapy\.com/);
   const staffHtml = await staffPage.text();
   assert.match(staffHtml, /<title>Taxi Koblížek Dispečink<\/title>/);
   assert.match(staffHtml, /rel="manifest" href="\/dispatch\.webmanifest"/);
@@ -489,6 +652,20 @@ test('shared staff management is owner-only and calendar login uses the existing
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
   assert.equal((await loginResponse.json()).user.username, 'employee-test');
+  const mapPath = '/api/driver/service-areas';
+  assert.equal((await request(mapPath)).status, 401);
+  assert.equal((await request(mapPath, { cookie: driver })).status, 403);
+  assert.equal((await request(mapPath, { method: 'PUT', cookie: driver, body: { mode: 'nearest' } })).status, 403);
+  assert.deepEqual(await (await request(mapPath, { cookie: owner })).json(), serviceAreas);
+  const newAreas = { mode: 'polygons', polygons: { trebechovice: [[15, 50], [16, 50], [16, 51]], pohori: [[16, 50], [17, 50], [17, 51]] } };
+  assert.deepEqual(await (await request(mapPath, { method: 'PUT', cookie: owner, body: newAreas })).json(), newAreas);
+  assert.deepEqual(await (await request(mapPath, { cookie: owner })).json(), newAreas);
+  const tilePath = '/api/maps/tiles/10/557/346';
+  assert.equal((await request(tilePath)).status, 401);
+  assert.equal((await request(tilePath, { cookie: driver })).status, 403);
+  const tile = await request(tilePath, { cookie: owner });
+  assert.equal(tile.headers.get('content-type'), 'image/png');
+  assert.deepEqual([...new Uint8Array(await tile.arrayBuffer())], [137, 80, 78, 71]);
   const areas = (cookie, body) => request('/api/driver-areas', { method: 'PUT', cookie, body });
   assert.equal((await areas(undefined, { employeeId: 'employee-123', areas: [] })).status, 401);
   assert.equal((await areas(driver, { employeeId: 'employee-123', areas: [] })).status, 403);
@@ -525,7 +702,7 @@ test('shared staff management is owner-only and calendar login uses the existing
   const day = tomorrow();
   const startAt = slotsOn(day)[0];
   const endAt = addMinutes(startAt, 180);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
   const calendar = await (await request(`/api/owner-calendar?date=${day}`, { cookie: owner })).json();
   assert.equal(calendar.drivers[0].shifts[0].startAt, startAt);
   version += 1;
@@ -598,7 +775,7 @@ test('Render accepts its HTTPS hostname and origin, sets secure cookies, and ser
 });
 
 test('public booking is validated and only the owner can list reservations in pickup order', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule } = await listen(t);
   const home = await request('/');
   assert.equal(home.status, 200);
   assert.match(await home.text(), /id="booking"/);
@@ -611,7 +788,7 @@ test('public booking is validated and only the owner can list reservations in pi
   const firstSlot = timeTomorrow('10');
   const lastSlot = timeTomorrow('12');
   assert.equal((await post(booking(firstSlot))).status, 409);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: {
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: {
     startAt: firstSlot, endAt: addMinutes(lastSlot, 60),
   } })).status, 201);
   assert.equal((await post({ ...booking(future(2)), phone: '123' })).status, 400);
@@ -633,7 +810,7 @@ test('public booking is validated and only the owner can list reservations in pi
 });
 
 test('named drivers, availability and assignment share capacity and protect personal calendars', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule, approveEntry } = await listen(t);
   const owner = await login('owner');
   const second = await login('driver2');
   const create = (cookie, username) => request('/api/drivers', {
@@ -657,7 +834,7 @@ test('named drivers, availability and assignment share capacity and protect pers
   const availability = async () => (await (await request(`/api/availability?date=${day}`)).json()).slots;
   assert.deepEqual(await availability(), []);
   const shifts = await Promise.all([first, second].map((cookie) =>
-    request('/api/shifts', { method: 'POST', cookie, body: { startAt: start, endAt: end } })));
+    schedule({ method: 'POST', cookie, body: { startAt: start, endAt: end } })));
   assert.deepEqual(shifts.map(({ status }) => status), [201, 201]);
   assert.deepEqual(await availability(), [start, addMinutes(start, 30)]);
   const submissions = await Promise.all(Array.from({ length: 3 }, () =>
@@ -671,7 +848,8 @@ test('named drivers, availability and assignment share capacity and protect pers
   assert.deepEqual(firstCalendar.bookings.map(({ driver }) => driver), ['jan']);
   assert.deepEqual(secondCalendar.bookings.map(({ driver }) => driver), ['driver2']);
   const deleted = await request(`/api/shifts/${firstCalendar.shifts[0].id}`, { method: 'DELETE', cookie: first });
-  assert.equal(deleted.status, 409);
+  assert.equal(deleted.status, 202);
+  assert.equal((await approveEntry(await deleted.json())).status, 409);
 });
 
 test('Prague calendars follow spring and autumn clock changes', () => {
@@ -680,11 +858,11 @@ test('Prague calendars follow spring and autumn clock changes', () => {
 });
 
 test('day availability replaces multiple shifts, a full day, or the complement of breaks', async (t) => {
-  const { request, login } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
+  const { request, login, saveDay } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
   const cookie = await login('driver1');
   const owner = await login('owner');
   const date = '2027-03-28';
-  const save = (mode, ranges = [], auth = cookie) => request('/api/driver-calendar', {
+  const save = (mode, ranges = [], auth = cookie) => saveDay({
     method: 'PUT', cookie: auth, body: { date, mode, ranges },
   });
   const calendar = async () => (await (await request(`/api/driver-calendar?date=${date}`, { cookie })).json()).shifts
@@ -709,13 +887,13 @@ test('day availability replaces multiple shifts, a full day, or the complement o
   assert.deepEqual(await calendar(), []);
 });
 
-test('copying shift days preserves local times, replaces configured days and is driver scoped', async (t) => {
-  const { request, login } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
+test('copying shift days preserves local times and requires approval for each target', async (t) => {
+  const { request, login, saveDay, approveEntry } = await listen(t, ':memory:', null, { clock: () => '2027-01-01T10:00:00.000Z' });
   const cookie = await login('driver1');
   const other = await login('driver2');
   const owner = await login('owner');
   const sourceDate = '2027-03-26';
-  const save = (date, mode, ranges = []) => request('/api/driver-calendar', {
+  const save = (date, mode, ranges = []) => saveDay({
     method: 'PUT', cookie, body: { date, mode, ranges },
   });
   const copy = (dates, auth = cookie) => request('/api/driver-calendar/copy', {
@@ -738,6 +916,11 @@ test('copying shift days preserves local times, replaces configured days and is 
   assert.deepEqual(copied, ['2027-03-27', '2027-03-29', '2027-03-30', '2027-03-31']);
   assert.deepEqual(skipped.map(({ date }) => date), ['2027-03-28']);
   assert.match(skipped[0].reason, /změně času/);
+  for (const date of copied) {
+    const pending = (await calendar(date)).requests.find((entry) => entry.kind === 'day' && entry.status === 'pending'
+      && entry.payload.day === date);
+    assert.equal((await approveEntry(pending)).status, 200);
+  }
   const result = await calendar('2027-03-29');
   assert.deepEqual(result.availability, { mode: 'available', ranges });
   assert.deepEqual(result.shifts.map(({ startAt, endAt }) => [startAt, endAt]), [
@@ -753,15 +936,15 @@ test('copying shift days preserves local times, replaces configured days and is 
   assert.equal((await calendar('2027-03-29', other)).availability, null);
 });
 
-test('copying time off skips a booked day but replaces other shifts; a covering shift can still be copied', async (t) => {
-  const { request, login } = await listen(t);
+test('copied requests preserve booked days unless the owner approves covering availability', async (t) => {
+  const { request, login, saveDay, approveEntry } = await listen(t);
   const cookie = await login('driver1');
   const allDay = tomorrow();
   const sourceOff = shiftDay(allDay);
   const bookedDay = shiftDay(sourceOff);
   const unbookedDay = shiftDay(bookedDay);
   const save = (date, mode, ranges = []) =>
-    request('/api/driver-calendar', { method: 'PUT', cookie, body: { date, mode, ranges } });
+    saveDay({ method: 'PUT', cookie, body: { date, mode, ranges } });
   const calendar = async (date) => (await request(`/api/driver-calendar?date=${date}`, { cookie })).json();
   const copy = async (sourceDate, dates) => {
     const response = await request('/api/driver-calendar/copy', { method: 'POST', cookie, body: { sourceDate, dates } });
@@ -781,34 +964,44 @@ test('copying time off skips a booked day but replaces other shifts; a covering 
 
   assert.equal((await save(bookedDay, 'off')).status, 409);
   const { copied, skipped } = await copy(sourceOff, [unbookedDay, bookedDay]);
-  assert.deepEqual(copied, [unbookedDay]);
-  assert.deepEqual(skipped.map(({ date }) => date), [bookedDay]);
-  assert.match(skipped[0].reason, /nepokryla přidělenou rezervaci/);
-  assert.deepEqual(await calendar(bookedDay), before);
+  assert.deepEqual(copied, [bookedDay, unbookedDay]);
+  assert.deepEqual(skipped, []);
+  const dayRequest = async (date) => (await calendar(date)).requests.find((entry) =>
+    entry.kind === 'day' && entry.status === 'pending' && entry.payload.day === date);
+  assert.equal((await approveEntry(await dayRequest(bookedDay))).status, 409);
+  assert.equal((await approveEntry(await dayRequest(unbookedDay))).status, 200);
+  const unchanged = await calendar(bookedDay);
+  assert.deepEqual(unchanged.shifts, before.shifts);
+  assert.deepEqual(unchanged.bookings, before.bookings);
+  assert.deepEqual(unchanged.availability, before.availability);
   const off = await calendar(unbookedDay);
   assert.equal(off.availability.mode, 'off');
   assert.deepEqual(off.shifts, []);
 
-  assert.deepEqual(await copy(allDay, [bookedDay]), { copied: [bookedDay], skipped: [] });
+  const copiedAllDay = await copy(allDay, [bookedDay]);
+  assert.deepEqual(copiedAllDay.copied, [bookedDay]);
+  assert.deepEqual(copiedAllDay.skipped, []);
+  assert.match(copiedAllDay.smsWarning, /SMS majiteli se nepodařilo/);
+  assert.equal((await approveEntry(await dayRequest(bookedDay))).status, 200);
   const updated = await calendar(bookedDay);
   assert.equal(updated.availability.mode, 'all-day');
   assert.deepEqual(updated.bookings, before.bookings);
 });
 
 test('replacing one day preserves neighboring days and rolls back if any reservation loses coverage', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule, saveDay } = await listen(t);
   const cookie = await login('driver1');
   const date = shiftDay(tomorrow());
   const dayStart = slotsOn(date)[0];
   const dayEnd = slotsOn(shiftDay(date))[0];
   const startAt = addMinutes(dayStart, -120);
   const endAt = addMinutes(dayEnd, 120);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
   const pickupAt = addMinutes(dayStart, 30);
   assert.equal((await request('/api/phone-bookings', { method: 'POST', cookie, body: {
     ...booking(pickupAt), startAt: addMinutes(dayStart, -30), endAt: addMinutes(dayStart, 90),
   } })).status, 201);
-  const saveBreak = (from, to) => request('/api/driver-calendar', {
+  const saveBreak = (from, to) => saveDay({
     method: 'PUT', cookie, body: { date, mode: 'unavailable', ranges: [{ from, to }] },
   });
   const shifts = async () => (await (await request('/api/shifts', { cookie })).json())
@@ -826,11 +1019,13 @@ test('editing today preserves elapsed shifts and rejects edits to a past day', a
   const date = tomorrow();
   const dayStart = slotsOn(date)[0];
   const cutoff = addMinutes(dayStart, 600);
-  const { request, login } = await listen(t, ':memory:', null, { clock: () => cutoff });
+  let now = addMinutes(dayStart, -60);
+  const { request, login, schedule, saveDay } = await listen(t, ':memory:', null, { clock: () => now });
   const cookie = await login('driver1');
   const endAt = addMinutes(dayStart, 720);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt: dayStart, endAt } })).status, 201);
-  const save = (date) => request('/api/driver-calendar', {
+  assert.equal((await schedule({ method: 'POST', cookie, body: { startAt: dayStart, endAt } })).status, 201);
+  now = cutoff;
+  const save = (date) => saveDay({
     method: 'PUT', cookie, body: { date, mode: 'available', ranges: [] },
   });
   assert.equal((await save(shiftDay(date, -1))).status, 400);
@@ -846,10 +1041,10 @@ test('only the owner can cancel an upcoming reservation and free its calendar sl
   const startAt = addMinutes(pickupAt, -15);
   const endAt = addMinutes(pickupAt, 45);
   let now = addMinutes(startAt, -120);
-  const { request, login } = await listen(t, ':memory:', null, { clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { clock: () => now });
   const owner = await login('owner');
   const driver = await login('driver1');
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
   const book = () => request('/api/phone-bookings', {
     method: 'POST', cookie: driver, body: { ...booking(pickupAt), startAt, endAt },
   });
@@ -890,9 +1085,9 @@ test('assigned driver and owner can record who delivered a reservation and its p
   const startAt = addMinutes(pickupAt, -15);
   const endAt = addMinutes(pickupAt, 45);
   let now = addMinutes(startAt, -120);
-  const { request, login } = await listen(t, ':memory:', null, { clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { clock: () => now });
   const [owner, driver, other] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
   const created = await request('/api/phone-bookings', {
     method: 'POST', cookie: driver, body: {
       ...booking(pickupAt), startAt, endAt,
@@ -904,7 +1099,7 @@ test('assigned driver and owner can record who delivered a reservation and its p
   const secondPickup = pragueInstants(`${date}T18:00`)[0];
   const secondStart = addMinutes(secondPickup, -15);
   const secondEnd = addMinutes(secondPickup, 45);
-  assert.equal((await request('/api/shifts', {
+  assert.equal((await schedule({
     method: 'POST', cookie: other, body: { startAt: secondStart, endAt: secondEnd },
   })).status, 201);
   const ownerCreated = await request('/api/phone-bookings', {
@@ -955,13 +1150,13 @@ test('assigned driver and owner can record who delivered a reservation and its p
 });
 
 test('phone reservations crossing midnight are returned on both days for the owner and assigned driver only', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule } = await listen(t);
   const [owner, driver, other] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
   const date = tomorrow();
   const startAt = pragueInstants(`${date}T23:15`)[0];
   const pickupAt = addMinutes(startAt, 15);
   const endAt = addMinutes(pickupAt, 75);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie: driver, body: { startAt, endAt } })).status, 201);
   const created = await request('/api/phone-bookings', {
     method: 'POST', cookie: driver, body: { ...booking(pickupAt), startAt, endAt },
   });
@@ -1004,7 +1199,7 @@ test('calendar periods use actual month lengths and weeks begin on Monday', () =
 });
 
 test('visual calendar returns only authorized shifts and explicit days off within the requested period', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule, saveDay } = await listen(t);
   const driver1 = await login('driver1');
   const driver2 = await login('driver2');
   const owner = await login('owner');
@@ -1013,10 +1208,10 @@ test('visual calendar returns only authorized shifts and explicit days off withi
   const startAt = addMinutes(slotsOn(from)[0], -60);
   const endAt = addMinutes(slotsOn(from)[0], 120);
   const add = (cookie, startAt, endAt) =>
-    request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } });
+    schedule({ method: 'POST', cookie, body: { startAt, endAt } });
   assert.equal((await add(driver1, startAt, endAt)).status, 201);
   assert.equal((await add(driver2, slotsOn(to)[0], slotsOn(to)[1])).status, 201);
-  assert.equal((await request('/api/driver-calendar', {
+  assert.equal((await saveDay({
     method: 'PUT', cookie: driver2, body: { date: shiftDay(from), mode: 'off', ranges: [] },
   })).status, 204);
   const overview = (role, cookie, end = to) =>
@@ -1048,7 +1243,7 @@ test('daily choices remain separate by driver and date, survive reopening, and a
     try {
       const cookie = await first.login('driver1');
       for (const [day, availability] of [[date, breaks], [next, off]]) {
-        assert.equal((await first.request('/api/driver-calendar', {
+        assert.equal((await first.saveDay({
           method: 'PUT', cookie, body: { date: day, ...availability },
         })).status, 204);
       }
@@ -1070,7 +1265,7 @@ test('daily choices remain separate by driver and date, survive reopening, and a
       const { drivers } = await (await second.request(`/api/owner-calendar?date=${next}`, { cookie: owner })).json();
       assert.deepEqual(drivers.find(({ username }) => username === 'driver1').availability, off);
       const startAt = addMinutes(slotsOn(next)[0], 600);
-      assert.equal((await second.request('/api/shifts', {
+      assert.equal((await second.schedule({
         method: 'POST', cookie: driver, body: { startAt, endAt: addMinutes(startAt, 60) },
       })).status, 201);
       assert.equal((await day(next, driver)).availability, null);
@@ -1084,7 +1279,7 @@ test('daily choices remain separate by driver and date, survive reopening, and a
 });
 
 test('exact local pickup times are checked and booked without rounding', async (t) => {
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
   const cookie = await login('driver1');
   const date = tomorrow();
   const [pickupAt] = pragueInstants(`${date}T14:36`);
@@ -1094,7 +1289,7 @@ test('exact local pickup times are checked and booked without rounding', async (
   const integrated = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
   });
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie, body: { startAt, endAt } })).status, 201);
   const available = async (time) => (await (await integrated('availability', { ...timing, date, time })).json());
   assert.deepEqual(await available(), { slots: [] });
   assert.deepEqual(await available('14:35'), { time: '14:35', slots: [] });
@@ -1116,9 +1311,9 @@ test('exact local pickup times are checked and booked without rounding', async (
 test('online pickups require two hours even if a previously checked slot was available', async (t) => {
   const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
   let now = addMinutes(pickupAt, -120);
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const cookie = await login('driver1');
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: {
+  assert.equal((await schedule({ method: 'POST', cookie, body: {
     startAt: addMinutes(pickupAt, -90), endAt: addMinutes(pickupAt, 180),
   } })).status, 201);
   const phone = '420777111222';
@@ -1147,12 +1342,12 @@ test('online pickups require two hours even if a previously checked slot was ava
 
 test('DEMO online payments open to the driver on time and protect paid bookings from cancellation for nonpayment', async (t) => {
   let now = new Date().toISOString();
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const cookie = await login('driver1');
   const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
   const busyFrom = addMinutes(pickupAt, -10);
   const endAt = addMinutes(pickupAt, 200);
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie, body: { startAt: busyFrom, endAt } })).status, 201);
+  assert.equal((await schedule({ method: 'POST', cookie, body: { startAt: busyFrom, endAt } })).status, 201);
   const integration = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
   });
@@ -1214,9 +1409,9 @@ test('DEMO online payments open to the driver on time and protect paid bookings 
 test('real card holds expire without consuming capacity or turning a late payment into a ride', async (t) => {
   const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
   let now = addMinutes(pickupAt, -180);
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const driver = await login('driver1');
-  assert.equal((await request('/api/shifts', { method: 'POST', cookie: driver,
+  assert.equal((await schedule({ method: 'POST', cookie: driver,
     body: { startAt: addMinutes(pickupAt, -10), endAt: addMinutes(pickupAt, 180) } })).status, 201);
   const call = (action, body) => request(`/api/integration/${action}`, {
     method: 'POST', authorization: 'Bearer test-secret', body,
@@ -1286,7 +1481,7 @@ test('saved owner priority persists and assigns the first driver who can cover t
     assert.equal((await save(owner)).status, 200);
     await first.close();
     reopened = await listen(t, filename, null, options, team);
-    const { request, login } = reopened;
+    const { request, login, schedule } = reopened;
     const currentOwner = await login('owner');
     const stored = await request(path, { cookie: currentOwner }).then((res) => res.json());
     assert.equal(stored.configured, true);
@@ -1296,7 +1491,7 @@ test('saved owner priority persists and assigns the first driver who can cover t
     const endAt = addMinutes(pickupAt, 25);
     for (const username of usernames) {
       const shift = { startAt, endAt: username === 'driver4' ? addMinutes(endAt, -1) : endAt };
-      assert.equal((await request('/api/shifts', { method: 'POST', cookie: await login(username), body: shift })).status, 201);
+      assert.equal((await schedule({ method: 'POST', cookie: await login(username), body: shift })).status, 201);
     }
     const timing = { approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: [...usernames].reverse() };
     const submit = (action, body) => request(`/api/integration/${action}`, {
@@ -1325,12 +1520,12 @@ test('saved owner priority persists and assigns the first driver who can cover t
 
 test('only the owner can move a reservation before departure without changing its terms', async (t) => {
   let now = new Date().toISOString();
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret', clock: () => now });
   const [owner, first, second] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
   const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
   const startAt = addMinutes(pickupAt, -10);
   const endAt = addMinutes(pickupAt, 25);
-  const shift = (cookie, start, end) => request('/api/shifts', {
+  const shift = (cookie, start, end) => schedule({
     method: 'POST', cookie, body: { startAt: start, endAt: end },
   });
   assert.equal((await shift(first, startAt, endAt)).status, 201);
@@ -1411,7 +1606,7 @@ test('only the owner can move a reservation before departure without changing it
 test('integrated reservations block the driver from departure through return to base', async (t) => {
   const integrationKey = 'test-secret';
   let now = new Date().toISOString();
-  const { request, login } = await listen(t, ':memory:', null, { integrationKey, clock: () => now });
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey, clock: () => now });
   const cookie = await login('driver1');
   const pickupAt = timeTomorrow('10');
   const date = localDay(pickupAt);
@@ -1424,7 +1619,7 @@ test('integrated reservations block the driver from departure through return to 
   assert.equal((await integrated('availability', { date, ...times }, 'Bearer wrong')).status, 403);
   assert.equal((await integrated('availability', { date, ...times, returnMinutes: -1 })).status, 400);
   assert.equal((await request('/api/bookings', { method: 'POST', body: booking(pickupAt) })).status, 403);
-  const shift = await request('/api/shifts', { method: 'POST', cookie, body: { startAt, endAt } });
+  const shift = await schedule({ method: 'POST', cookie, body: { startAt, endAt } });
   assert.equal(shift.status, 201);
   const readSlots = async () => (await (await integrated('availability', { date, ...times })).json()).slots;
   assert.deepEqual(await readSlots(), [pickupAt, addMinutes(pickupAt, 30)]);
@@ -1489,7 +1684,7 @@ test('integrated reservations block the driver from departure through return to 
 });
 
 test('only the owner can see all shifts, including one scheduled a year ahead across midnight', async (t) => {
-  const { request, login } = await listen(t);
+  const { request, login, schedule } = await listen(t);
   const owner = await login('owner');
   const driver = await login('driver1');
   const day = shiftDay(localDay(Date.now()), 366);
@@ -1497,8 +1692,9 @@ test('only the owner can see all shifts, including one scheduled a year ahead ac
   const startAt = slotsOn(day).at(-1);
   const midnight = slotsOn(next)[0];
   const endAt = addMinutes(midnight, 60);
-  const saved = await request('/api/shifts', { method: 'POST', cookie: driver, body: { startAt, endAt } });
+  const saved = await schedule({ method: 'POST', cookie: driver, body: { startAt, endAt } });
   assert.equal(saved.status, 201);
+  const savedShift = await saved.json();
   const overview = (date, cookie) => request(`/api/owner-calendar?date=${date}`, { cookie });
   assert.equal((await overview(day)).status, 401);
   assert.equal((await overview(day, driver)).status, 403);
@@ -1509,14 +1705,14 @@ test('only the owner can see all shifts, including one scheduled a year ahead ac
     assert.equal(response.status, 200);
     const { drivers } = await response.json();
     const entry = drivers.find(({ username }) => username === 'driver1');
-    assert.deepEqual(entry.shifts, [await saved.clone().json()]);
+    assert.deepEqual(entry.shifts.map(({ vehicleId, ...shift }) => shift), [savedShift]);
     assert.deepEqual(entry.free, [{ startAt: from, endAt: to }]);
     assert.deepEqual(entry.bookings, []);
   }
 });
 
-test('drivers schedule only their own shifts; overlapping shifts are rejected', async (t) => {
-  const { request, login } = await listen(t);
+test('drivers submit only their own requests and overlapping approved shifts are rejected', async (t) => {
+  const { request, login, approveEntry } = await listen(t);
   const first = await login('driver1');
   const second = await login('driver2');
   const owner = await login('owner');
@@ -1526,14 +1722,21 @@ test('drivers schedule only their own shifts; overlapping shifts are rejected', 
   assert.equal((await add(first, times[2], times[0])).status, 400);
   const created = await add(first, times[0], times[2]);
   assert.equal(created.status, 201);
-  const shift = await created.json();
-  assert.equal((await add(first, times[1], times[3])).status, 409);
-  assert.equal((await add(first, times[2], times[3])).status, 201);
+  const initial = await created.json();
+  const overlap = await (await add(first, times[1], times[3])).json();
   assert.deepEqual(await (await request('/api/shifts', { cookie: second })).json(), []);
-  assert.equal((await add(second, times[0], times[2])).status, 201);
+  assert.equal((await approveEntry(initial)).status, 200);
+  assert.equal((await approveEntry(overlap)).status, 409);
+  const adjacent = await (await add(first, times[2], times[3])).json();
+  assert.equal((await approveEntry(adjacent)).status, 200);
+  const other = await (await add(second, times[0], times[2])).json();
+  assert.equal((await approveEntry(other)).status, 200);
+  const [shift] = await (await request('/api/shifts', { cookie: first })).json();
   const remove = (cookie) => request(`/api/shifts/${shift.id}`, { method: 'DELETE', cookie });
   assert.equal((await remove(second)).status, 404);
-  assert.equal((await remove(first)).status, 204);
+  const removal = await remove(first);
+  assert.equal(removal.status, 202);
+  assert.equal((await approveEntry(await removal.json())).status, 200);
   const remaining = await (await request('/api/shifts', { cookie: first })).json();
   assert.deepEqual(remaining.map(({ startAt }) => startAt), [times[2]]);
 });
@@ -1551,7 +1754,7 @@ test('reservations and shifts persist after the SQLite connection is reopened', 
     const { username, code } = await created.json();
     const cookie = await first.login('driver1');
     const start = timeTomorrow('10');
-    assert.equal((await first.request('/api/shifts', { method: 'POST', cookie, body: {
+    assert.equal((await first.schedule({ method: 'POST', cookie, body: {
       startAt: start, endAt: addMinutes(start, 60),
     } })).status, 201);
     assert.equal((await first.request('/api/bookings', { method: 'POST', body: booking(start) })).status, 201);

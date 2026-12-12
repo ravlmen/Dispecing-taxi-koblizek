@@ -98,7 +98,13 @@
         </details>
         </section>
         <section id="driver-shifts-panel" aria-labelledby="driver-shifts-tab" hidden>
-        <p>Klepnutím na dnešní nebo budoucí den upravíte jeho dostupnost.</p>
+        <p>Klepnutím na dnešní nebo budoucí den požádáte o změnu dostupnosti. Stávající směny platí až do schválení majitelem.</p>
+        <section class="owner-workspace-card" aria-labelledby="driver-capacity-title">
+          <h3 id="driver-capacity-title">Směny a volná auta podle oblastí</h3>
+          <p>Směny kolegů jsou uvedené podle jejich aktuálně povolených oblastí, nikoli podle skutečné polohy. Volné časy vycházejí z vašich přiřazených aut a schválených směn ve všech oblastech. Čekající žádosti auto neblokují; dostupnost se při schvalování ověří znovu.</p>
+          <div id="driver-capacity"></div>
+          <p class="message" id="driver-capacity-status" role="status"></p>
+        </section>
         <button type="button" class="secondary" id="edit-driver-day">Upravit dostupnost / směnu</button>
         <p id="saved-day-availability" role="status"></p>
         <dialog id="day-availability-dialog" aria-labelledby="day-availability-title">
@@ -123,14 +129,14 @@
             <p id="day-availability-empty">Bez zadaného úseku nejste dostupní.</p>
             <p>Pro konec dne zadejte v poli „Do“ čas 00:00.</p>
           </fieldset>
-          <p>Uložením nahradíte dostupnost vybraného dne. U dnešního dne se mění jen zbývající čas.</p>
+          <p>Odesláním požádáte o nahrazení dostupnosti vybraného dne. U dnešního dne se po schválení mění jen zbývající čas.</p>
           <div class="actions">
-            <button type="submit">Uložit dostupnost dne</button>
+            <button type="submit">Odeslat žádost o dostupnost</button>
             <button type="button" class="secondary" id="show-copy-shifts" aria-controls="copy-shifts" aria-expanded="false" hidden>Kopírovat směny do dalších dnů</button>
           </div>
         </form>
         <form id="copy-shifts" class="day-availability" hidden>
-          <p>Kopíruje se uložená dostupnost, ne rozpracované změny ani rezervace. Ve vybraných dnech se přepíšou i už zadané směny nebo volno. Pokud by nová dostupnost nepokryla vaši přidělenou rezervaci, den zůstane beze změny.</p>
+          <p>Kopíruje se odeslaná nebo schválená dostupnost, nikoli rezervace. Pro každý vybraný den vznikne žádost; původní směny zůstanou platné až do jejího schválení.</p>
           <div class="availability-row">
             <label>První cílový den <input type="date" name="from" required></label>
             <label>Poslední cílový den <input type="date" name="to" required></label>
@@ -139,7 +145,7 @@
             <legend>Do kterých dnů kopírovat</legend>
             <div id="copy-shift-dates"></div>
           </fieldset>
-          <button type="submit">Nahradit dostupnost ve vybraných dnech</button>
+          <button type="submit">Odeslat žádosti pro vybrané dny</button>
           <p class="message" id="copy-shift-status" role="status"></p>
         </form>
         </dialog>
@@ -148,11 +154,13 @@
           <form id="shift">
             <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
             <label>Konec směny <input type="datetime-local" name="endAt" required></label>
-            <div class="actions"><button type="submit">Přidat směnu</button></div>
+            <div class="actions"><button type="submit">Požádat o směnu</button></div>
           </form>
         </details>
         <h3>Směny ve vybraný den</h3>
         <ul id="shift-list" class="shift-list"></ul>
+        <h3>Žádosti ve vybraný den</h3>
+        <ul id="shift-request-list" class="shift-list"></ul>
         </section>
       </div>
 
@@ -164,6 +172,7 @@
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
+            <a href="/sprava-tymu#oblasti"><strong>Oblasti</strong><small>Mapa a hranice</small></a>
           </div>
         </nav>
         <section id="owner-shifts-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-title" hidden>
@@ -172,6 +181,24 @@
             <button type="button" class="secondary" id="refresh-owner-shifts">Obnovit kalendář</button>
           </div>
           <p>V měsíci vidíte počet řidičů ve směně. Kliknutím na den zobrazíte zaměstnance a časy jejich směn.</p>
+          <section class="owner-workspace-card" aria-labelledby="shift-requests-title">
+            <h3 id="shift-requests-title">Žádosti o směny</h3>
+            <p>Žádosti neblokují auto ani neotevírají termíny. Při schválení se dostupnost auta a rezervace zkontrolují znovu.</p>
+            <div id="owner-shift-requests"></div>
+            <p class="message" id="owner-shift-requests-status" role="status"></p>
+          </section>
+          <details class="owner-workspace-card">
+            <summary>Provozuschopnost vozidel a starší směny</summary>
+            <p>Odstavení auta zamezí novým rezervacím v jeho směnách; již přidělené rezervace zůstanou zachované a je nutné je vyřešit.</p>
+            <form id="local-fleet-form" class="day-availability" hidden>
+              <label>Název vozidla <input name="name" maxlength="40" required></label>
+              <label>SPZ <input name="plate" maxlength="15" required></label>
+              <label>Přiřazení řidiči <select name="drivers" id="local-fleet-drivers" multiple></select></label>
+              <div class="actions"><button type="submit">Uložit vozidlo</button><button type="button" class="secondary" id="local-fleet-cancel" hidden>Zrušit úpravu</button></div>
+            </form>
+            <div id="fleet-status"></div>
+            <p class="message" id="fleet-status-message" role="status"></p>
+          </details>
           <div class="account calendar-controls">
             <label>Den přehledu <input type="date" id="owner-shift-day"></label>
             <label>Řidič <select id="owner-shift-driver-filter"><option value="">Všichni řidiči</option></select></label>
@@ -186,6 +213,7 @@
             <summary>Zadat nebo upravit směnu zaměstnance</summary>
             <form id="owner-shift" class="day-availability">
               <label>Řidič <select name="driver" id="owner-shift-driver" required><option value="">Vyberte řidiče</option></select></label>
+              <label>Vozidlo <select name="vehicleId" id="owner-shift-vehicle" required><option value="">Vyberte vozidlo</option></select></label>
               <label>Začátek směny <input type="datetime-local" name="startAt" required></label>
               <label>Konec směny <input type="datetime-local" name="endAt" required></label>
               <div class="actions"><button type="submit" id="owner-shift-submit">Zadat směnu</button><button type="button" class="secondary" id="owner-shift-cancel" hidden>Zrušit úpravu</button></div>

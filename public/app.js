@@ -42,6 +42,7 @@ const ownerShiftDriverFilter = byId('owner-shift-driver-filter');
 const ownerBookingDriver = byId('owner-booking-driver');
 const ownerSource = byId('owner-source');
 const ownerShiftDriver = byId('owner-shift-driver');
+const ownerShiftVehicle = byId('owner-shift-vehicle');
 const ownerShiftForm = byId('owner-shift');
 const ownerShiftSubmit = byId('owner-shift-submit');
 const ownerShiftCancel = byId('owner-shift-cancel');
@@ -58,6 +59,9 @@ driverDay.value = today;
 ownerShiftDay.value = today;
 ownerBookingsDay.value = today;
 let overviewDrivers = [];
+let fleetVehicles = [];
+let localFleet = false;
+let fleetVersion = 0;
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay, load: (from, to) => overview('driver', from, to),
@@ -416,6 +420,7 @@ function editOwnerShift(shift) {
   if (Date.parse(shift.startAt) <= Date.now()) return;
   ownerShiftForm.dataset.shiftId = String(shift.id);
   ownerShiftDriver.value = shift.driver;
+  updateOwnerVehicles(shift.vehicleId);
   ownerShiftForm.elements.namedItem('startAt').value = localMinute(shift.startAt);
   ownerShiftForm.elements.namedItem('endAt').value = localMinute(shift.endAt);
   ownerShiftSubmit.textContent = 'Uložit změnu směny';
@@ -647,7 +652,10 @@ function renderOwnerShiftDay(calendar) {
     heading.textContent = driver.name;
     const list = document.createElement('ul');
     for (const shift of driver.dayShifts) {
-      const item = listItem(`${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)}`);
+      const vehicle = fleetVehicles.find(({ id }) => id === shift.vehicleId);
+      const vehicleLabel = vehicle ? `${vehicle.name} (${vehicle.plate})${vehicle.unavailable ? ' · mimo provoz' : ''}`
+        : shift.vehicleId ? `Vozidlo ${shift.vehicleId}` : 'Vozidlo neurčeno';
+      const item = listItem(`${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)} · ${vehicleLabel}`);
       if (Date.parse(shift.startAt) > Date.now()) {
         const edit = calendarAction('Upravit směnu', () => editOwnerShift({ ...shift, driver: driver.username, name: driver.name }));
         item.append(' ', edit);
@@ -701,11 +709,232 @@ function syncOwnerDriverOptions() {
     ));
     if (drivers.has(selected)) select.value = selected;
   }
+  updateOwnerVehicles();
+}
+
+function updateOwnerVehicles(selected = ownerShiftVehicle.value) {
+  const vehicles = fleetVehicles.filter((vehicle) => !vehicle.unavailable
+    && vehicle.drivers.some(({ username }) => username === ownerShiftDriver.value));
+  ownerShiftVehicle.replaceChildren(new Option('Vyberte vozidlo', ''),
+    ...vehicles.map((vehicle) => new Option(`${vehicle.name} · ${vehicle.plate}`, vehicle.id)));
+  if (vehicles.some(({ id }) => id === selected)) ownerShiftVehicle.value = selected;
+}
+ownerShiftDriver.addEventListener('change', () => updateOwnerVehicles(''));
+
+function requestDescription(request) {
+  if (request.kind === 'remove') return `Zrušení směny ${formatRange(request)}`;
+  if (request.kind === 'add') return `Nová směna ${formatRange(request)}`;
+  const intervals = request.payload.intervals.map(formatRange).join('; ');
+  return `Změna dne ${copyDateLabel(request.payload.day)}: ${intervals || 'volno'}`;
+}
+
+function renderDriverRequests(requests, version) {
+  const root = byId('shift-request-list');
+  root.replaceChildren();
+  if (!requests.length) {
+    root.append(listItem('V tento den nemáte žádné žádosti.'));
+    return;
+  }
+  const labels = { pending: 'Čeká na schválení', approved: 'Schváleno', rejected: 'Zamítnuto', withdrawn: 'Staženo' };
+  for (const request of requests) {
+    const item = listItem(`${requestDescription(request)} · ${labels[request.status]}`);
+    if (request.status === 'pending') {
+      const button = calendarAction('Stáhnout žádost', () => withButton(button, async () => {
+        try {
+          await api(`shift-requests/${request.id}`, 'DELETE');
+          await loadShifts();
+          if (version === accountVersion) message('shift-status', 'Žádost byla stažena.');
+        } catch (error) {
+          accountError('shift-status', error, version);
+        }
+      }));
+      item.append(button);
+    }
+    root.append(item);
+  }
+}
+
+function renderOwnerRequests(requests, version) {
+  const root = byId('owner-shift-requests');
+  const selections = new Map([...root.querySelectorAll('[data-request-id]')].map((section) =>
+    [section.dataset.requestId, section.querySelector('select')?.value]));
+  root.replaceChildren();
+  if (!requests.length) {
+    root.textContent = 'Žádné žádosti nečekají na schválení.';
+    return;
+  }
+  for (const request of requests) {
+    const section = document.createElement('section');
+    section.className = 'calendar-driver';
+    section.dataset.requestId = String(request.id);
+    const heading = document.createElement('h4');
+    heading.textContent = `${request.name} · ${requestDescription(request)}`;
+    section.append(heading);
+    const needsVehicle = request.kind !== 'remove'
+      && (request.kind !== 'day' || request.payload.intervals.length > 0);
+    const select = document.createElement('select');
+    if (needsVehicle) {
+      select.setAttribute('aria-label', `Vozidlo pro ${request.name}`);
+      const available = fleetVehicles.filter((vehicle) => !vehicle.unavailable
+        && vehicle.drivers.some(({ username }) => username === request.driver));
+      select.append(new Option('Vyberte vozidlo', ''),
+        ...available.map((vehicle) => new Option(`${vehicle.name} · ${vehicle.plate}`, vehicle.id)));
+      const selected = selections.get(String(request.id));
+      if (available.some(({ id }) => id === selected)) select.value = selected;
+      section.append(select);
+    }
+    const decide = async (approved) => {
+      if (approved && needsVehicle && !select.value) {
+        message('owner-shift-requests-status', 'Vyberte provozuschopné vozidlo zaměstnance.', true);
+        return;
+      }
+      try {
+        await api('owner-shift-requests/decision', 'POST', {
+          id: request.id, approved, ...(needsVehicle && approved ? { vehicleId: select.value } : {}),
+        });
+        if (version !== accountVersion) return;
+        await loadOwnerShiftCalendar();
+        if (version === accountVersion) message('owner-shift-requests-status',
+          approved ? 'Žádost byla schválena.' : 'Žádost byla zamítnuta.');
+      } catch (error) {
+        accountError('owner-shift-requests-status', error, version);
+      }
+    };
+    const approve = calendarAction('Schválit', () => withButton(approve, () => decide(true)));
+    const reject = calendarAction('Zamítnout', () => withButton(reject, () => decide(false)));
+    section.append(approve, reject);
+    root.append(section);
+  }
+}
+
+function renderFleet(shifts, version) {
+  const root = byId('fleet-status');
+  root.replaceChildren();
+  const unknown = shifts.filter(({ vehicleId }) => !vehicleId);
+  if (unknown.length) {
+    const note = document.createElement('p');
+    note.textContent = `${unknown.length} budoucích směn nemá zaznamenané auto. Přiřaďte jim vozidlo úpravou směny; do té doby blokují schválení souběžných směn.`;
+    root.append(note);
+  }
+  if (!fleetVehicles.length) root.append(listItem('Ve vozovém parku nejsou žádná vozidla.'));
+  for (const vehicle of fleetVehicles) {
+    const section = document.createElement('section');
+    section.className = 'calendar-driver';
+    const affected = shifts.filter(({ vehicleId }) => vehicleId === vehicle.id);
+    const info = document.createElement('p');
+    info.textContent = `${vehicle.name} · ${vehicle.plate} · ${vehicle.unavailable ? 'Mimo provoz' : 'Provozuschopné'} · budoucí směny: ${affected.length}`;
+    section.append(info);
+    for (const shift of affected) {
+      const detail = document.createElement('p');
+      detail.textContent = `${shift.driver} · ${formatRange(shift)}`;
+      section.append(detail);
+      for (const booking of shift.bookings) {
+        const reservation = document.createElement('p');
+        reservation.textContent = `Rezervace č. ${booking.id} · ${formatAt(booking.pickupAt)} · ${booking.customer}`;
+        section.append(reservation);
+      }
+    }
+    const button = calendarAction(vehicle.unavailable ? 'Označit provozuschopné' : 'Odstavit z provozu',
+      () => withButton(button, async () => {
+        try {
+          const result = await api('fleet-status', 'PUT', { vehicleId: vehicle.id, unavailable: !vehicle.unavailable });
+          if (version !== accountVersion) return;
+          await loadOwnerShiftCalendar();
+          if (version === accountVersion) message('fleet-status-message',
+            `Stav vozidla byl změněn. Dotčené směny: ${result.affected.length}; přidělené rezervace zůstaly zachované.`);
+        } catch (error) {
+          accountError('fleet-status-message', error, version);
+        }
+      }));
+    section.append(button);
+    if (localFleet) {
+      const edit = calendarAction('Upravit vozidlo', () => {
+        const form = byId('local-fleet-form');
+        form.dataset.vehicleId = vehicle.id;
+        form.elements.namedItem('name').value = vehicle.name;
+        form.elements.namedItem('plate').value = vehicle.plate;
+        const assigned = new Set(vehicle.drivers.map(({ username }) => username));
+        for (const option of byId('local-fleet-drivers').options) option.selected = assigned.has(option.value);
+        byId('local-fleet-cancel').hidden = false;
+        form.elements.namedItem('name').focus();
+      });
+      const remove = calendarAction('Odebrat vozidlo', () => withButton(remove, async () => {
+        if (!window.confirm(`Odebrat vozidlo ${vehicle.name} (${vehicle.plate})?`)) return;
+        try {
+          await api('local-fleet/remove', 'POST', { id: vehicle.id });
+          if (version !== accountVersion) return;
+          await loadOwnerShiftCalendar();
+          message('fleet-status-message', 'Vozidlo bylo odebráno.');
+        } catch (error) {
+          accountError('fleet-status-message', error, version);
+        }
+      }));
+      section.append(edit, remove);
+    }
+    root.append(section);
+  }
+}
+
+function resetLocalFleetForm() {
+  const form = byId('local-fleet-form');
+  form.reset();
+  delete form.dataset.vehicleId;
+  byId('local-fleet-cancel').hidden = true;
+}
+byId('local-fleet-cancel').addEventListener('click', resetLocalFleetForm);
+byId('local-fleet-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  void withButton(button, async () => {
+    const version = accountVersion;
+    const data = new FormData(form);
+    try {
+      await api('local-fleet', 'PUT', {
+        ...(form.dataset.vehicleId ? { id: form.dataset.vehicleId } : {}),
+        name: data.get('name'), plate: data.get('plate'), drivers: data.getAll('drivers'),
+      });
+      if (version !== accountVersion) return;
+      resetLocalFleetForm();
+      await loadOwnerShiftCalendar();
+      message('fleet-status-message', 'Vozidlo bylo uloženo.');
+    } catch (error) {
+      accountError('fleet-status-message', error, version);
+    }
+  });
+});
+
+async function loadFleetAndRequests() {
+  const version = accountVersion;
+  const request = ++fleetVersion;
+  const [fleetResult, requestResult] = await Promise.allSettled([api('fleet-status'), api('owner-shift-requests')]);
+  if (version !== accountVersion || request !== fleetVersion || user?.role !== 'owner') return;
+  if (fleetResult.status === 'fulfilled') {
+    fleetVehicles = fleetResult.value.vehicles;
+    localFleet = fleetResult.value.local;
+    const select = byId('local-fleet-drivers');
+    const selected = new Set([...select.selectedOptions].map((option) => option.value));
+    select.replaceChildren(...fleetResult.value.drivers.map(({ username, name }) => new Option(name, username)));
+    for (const option of select.options) option.selected = selected.has(option.value);
+    byId('local-fleet-form').hidden = !localFleet;
+    renderFleet(fleetResult.value.shifts, version);
+    if (ownerShiftDayData) renderOwnerShiftDay(ownerShiftDayData);
+    message('fleet-status-message');
+  } else {
+    fleetVehicles = [];
+    byId('local-fleet-form').hidden = true;
+    byId('fleet-status').replaceChildren();
+    accountError('fleet-status-message', fleetResult.reason, version);
+  }
+  updateOwnerVehicles();
+  if (requestResult.status === 'fulfilled') renderOwnerRequests(requestResult.value, version);
+  else accountError('owner-shift-requests-status', requestResult.reason, version);
 }
 
 async function loadOwnerShiftCalendar() {
   const version = accountVersion;
   const request = ++ownerShiftCalendarVersion;
+  const fleetLoad = loadFleetAndRequests();
   void ownerShiftOverview.refresh();
   ownerShiftDayData = null;
   byId('owner-shift-day-list').replaceChildren();
@@ -722,6 +951,7 @@ async function loadOwnerShiftCalendar() {
     syncOwnerDriverOptions();
     renderOwnerShiftDay(calendar);
     message('owner-shift-calendar-status');
+    await fleetLoad;
   } catch (error) {
     if (version === accountVersion && request === ownerShiftCalendarVersion) {
       byId('owner-shift-day-list').textContent = 'Směny se nepodařilo načíst. Zkuste obnovit kalendář.';
@@ -778,7 +1008,8 @@ async function api(path, method = 'GET', body) {
   } catch (error) {
     throw new Error('Nepodařilo se připojit k dispečinku.', { cause: error });
   }
-  if (response.status === 204) return;
+  if (response.status === 204) return response.headers.has('X-Shift-Sms-Warning')
+    ? { smsWarning: 'Žádost je uložená, ale SMS majiteli se nepodařilo odeslat.' } : undefined;
   const data = await response.json();
   if (!response.ok) throw new ApiError(response.status, data.error);
   return data;
@@ -907,6 +1138,16 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('managed-staff').hidden = !managedStaff;
   byId('local-staff').hidden = managedStaff;
   byId('shift-list').replaceChildren();
+  byId('shift-request-list').replaceChildren();
+  byId('owner-shift-requests').replaceChildren();
+  byId('fleet-status').replaceChildren();
+  byId('driver-capacity').replaceChildren();
+  message('driver-capacity-status');
+  fleetVehicles = [];
+  localFleet = false;
+  byId('local-fleet-form').hidden = true;
+  resetLocalFleetForm();
+  updateOwnerVehicles();
   driverDayReservations.open = false;
   driverDayReservationsTitle.textContent = 'Rezervace vybraného dne';
   driverDayReservationsContent.replaceChildren();
@@ -975,10 +1216,60 @@ function accountError(id, error, version) {
   }
 }
 
+async function loadDriverCapacity(day, version, request) {
+  const root = byId('driver-capacity');
+  root.replaceChildren();
+  message('driver-capacity-status', 'Načítám přehled oblastí…');
+  try {
+    const result = await api(`driver-shift-capacity?date=${encodeURIComponent(day)}`);
+    if (version !== accountVersion || request !== calendarVersion) return;
+    if (!result.areas.length) {
+      root.textContent = 'Nemáte povolenou žádnou oblast. Obraťte se na majitele.';
+    }
+    for (const area of result.areas) {
+      const section = document.createElement('section');
+      section.className = 'calendar-driver';
+      const heading = document.createElement('h4');
+      heading.textContent = area.name;
+      section.append(heading);
+      const colleagues = document.createElement('p');
+      colleagues.textContent = area.shifts.length
+        ? `Schválené směny kolegů: ${area.shifts.map((shift) => `${shift.name} · ${formatRange(shift)}`).join('; ')}`
+        : 'Ve vybraný den nemají kolegové s povolením pro tuto oblast schválenou směnu.';
+      section.append(colleagues);
+      if (area.pending.length) {
+        const pending = document.createElement('p');
+        pending.textContent = `Čekající žádosti kolegů (auto nezabírají): ${area.pending.map((shift) =>
+          `${shift.name} · ${formatRange(shift)}`).join('; ')}`;
+        section.append(pending);
+      }
+      if (!area.vehicles.length) {
+        const empty = document.createElement('p');
+        empty.textContent = 'Nemáte přiřazené žádné vozidlo.';
+        section.append(empty);
+      }
+      for (const vehicle of area.vehicles) {
+        const detail = document.createElement('p');
+        const availability = vehicle.unavailable ? 'mimo provoz'
+          : vehicle.free.length ? `volné časy: ${vehicle.free.map(formatRange).join('; ')}` : 'žádný volný čas';
+        detail.textContent = `${vehicle.name} · ${vehicle.plate} · ${availability}`;
+        section.append(detail);
+      }
+      root.append(section);
+    }
+    message('driver-capacity-status', result.baseConfigured ? ''
+      : 'Nemáte nastavenou výchozí základnu; bez ní nelze přijímat automatické rezervace.');
+  } catch (error) {
+    if (version === accountVersion && request === calendarVersion) accountError('driver-capacity-status', error, version);
+  }
+}
+
 async function loadShifts() {
   const version = accountVersion;
   const request = ++calendarVersion;
   const day = driverDay.value;
+  byId('driver-capacity').replaceChildren();
+  message('driver-capacity-status');
   byId('edit-driver-day').disabled = !day || day < localDay(Date.now());
   void driverShiftOverview.refresh();
   message('saved-day-availability');
@@ -989,6 +1280,7 @@ async function loadShifts() {
     message('shift-status', 'Vyberte den v kalendáři.');
     return;
   }
+  void loadDriverCapacity(day, version, request);
   let calendar;
   try {
     calendar = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
@@ -998,7 +1290,7 @@ async function loadShifts() {
     throw error;
   }
   if (version !== accountVersion || request !== calendarVersion) return;
-  const { shifts, bookings, availability } = calendar;
+  const { shifts, bookings, availability, requests } = calendar;
   message('saved-day-availability', `Zadaná dostupnost: ${availabilityDescription(availability, shifts)}`);
   byId('shift-list').replaceChildren(...shifts.map((shift) => {
     const item = document.createElement('li');
@@ -1014,10 +1306,11 @@ async function loadShifts() {
       button.setAttribute('aria-label', `Zrušit směnu ${range.textContent}`);
       button.addEventListener('click', () => withButton(button, async () => {
         try {
-          await api(`shifts/${shift.id}`, 'DELETE');
+          const result = await api(`shifts/${shift.id}`, 'DELETE');
           if (version !== accountVersion) return;
           await loadShifts();
-          if (version === accountVersion) message('shift-status', 'Směna byla zrušena.');
+          if (version === accountVersion) message('shift-status',
+            `Žádost o zrušení čeká na schválení.${result.smsWarning ? ` ${result.smsWarning}` : ''}`, Boolean(result.smsWarning));
         } catch (error) {
           accountError('shift-status', error, version);
         }
@@ -1031,6 +1324,7 @@ async function loadShifts() {
     item.textContent = 'V tento den nemáte žádnou směnu.';
     byId('shift-list').append(item);
   }
+  renderDriverRequests(requests, version);
   renderDayReservations(day, bookings.map((booking) => ({ booking })), shifts, driverDayReservationsTitle, driverDayReservationsContent);
 }
 
@@ -1099,9 +1393,11 @@ async function openDayAvailability(day) {
   message('day-availability-status', 'Načítám dostupnost…');
   if (!dayAvailabilityDialog.open) dayAvailabilityDialog.showModal();
   try {
-    const { shifts, availability } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
+    const { shifts, availability, requests } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
     if (request !== availabilityEditorVersion || !dayAvailabilityDialog.open) return;
-    loadDayAvailability(day, shifts, availability);
+    const pending = requests.find((entry) => entry.kind === 'day' && entry.status === 'pending'
+      && localDay(entry.startAt) === day);
+    loadDayAvailability(day, shifts, pending?.payload ?? availability);
     message('day-availability-status');
   } catch (error) {
     if (request === availabilityEditorVersion && dayAvailabilityDialog.open) {
@@ -1458,7 +1754,8 @@ bindForm('shift', async (form) => {
   driverDay.value = localDay(shift.startAt);
   try {
     await loadShifts();
-    if (version === accountVersion) message('shift-status', 'Směna byla přidána.');
+    if (version === accountVersion) message('shift-status',
+      `Žádost o směnu čeká na schválení.${shift.smsWarning ? ` ${shift.smsWarning}` : ''}`, Boolean(shift.smsWarning));
   } catch (error) {
     accountError('shift-status', error, version);
   }
@@ -1470,7 +1767,7 @@ bindForm('owner-shift', async (form) => {
   try {
     const data = formValues(form, ['startAt', 'endAt']);
     const shiftId = form.dataset.shiftId;
-    const body = { driver: data.driver, startAt: data.startAt, endAt: data.endAt };
+    const body = { driver: data.driver, vehicleId: data.vehicleId, startAt: data.startAt, endAt: data.endAt };
     const shift = await api('owner-shifts', shiftId ? 'PUT' : 'POST',
       shiftId ? { ...body, id: Number(shiftId) } : body);
     if (version !== accountVersion) return;
@@ -1505,14 +1802,15 @@ bindForm('day-availability', async () => {
     from: row.querySelector('[name="from"]').value,
     to: row.querySelector('[name="to"]').value,
   }));
-  if (!window.confirm(`Nahradit dostupnost pro ${date.split('-').reverse().join('. ')}?`)) return;
+  if (!window.confirm(`Odeslat žádost o změnu dostupnosti pro ${date.split('-').reverse().join('. ')}?`)) return;
   const version = accountVersion;
   closeDayAvailability.disabled = true;
   message('day-availability-status', 'Ukládám dostupnost…');
   showCopyShifts.disabled = true;
   copyShiftsForm.querySelector('button').disabled = true;
+  let notice;
   try {
-    await api('driver-calendar', 'PUT', { date, mode, ranges });
+    notice = await api('driver-calendar', 'PUT', { date, mode, ranges });
   } catch (error) {
     accountError('day-availability-status', error, version);
     return;
@@ -1525,7 +1823,9 @@ bindForm('day-availability', async () => {
   dayAvailabilityDialog.close();
   try {
     await loadShifts();
-    if (version === accountVersion && driverDay.value === date) message('shift-status', 'Dostupnost dne byla uložena. Den můžete znovu otevřít a zkopírovat.');
+    if (version === accountVersion && driverDay.value === date) message('shift-status',
+      `Žádost o dostupnost čeká na schválení. Den můžete znovu otevřít a zkopírovat.${notice?.smsWarning ? ` ${notice.smsWarning}` : ''}`,
+      Boolean(notice?.smsWarning));
   } catch (error) {
     accountError('shift-status', error, version);
   }
@@ -1544,12 +1844,13 @@ bindForm('copy-shifts', async (form) => {
   for (const control of controls) control.disabled = true;
   message('copy-shift-status', 'Kopíruji směny…');
   try {
-    const { copied, skipped } = await api('driver-calendar/copy', 'POST', { sourceDate, dates });
+    const { copied, skipped, smsWarning } = await api('driver-calendar/copy', 'POST', { sourceDate, dates });
     if (version !== accountVersion) return;
     message('copy-shift-status', [
-      copied.length ? `Zkopírováno: ${copied.length} z ${dates.length} dnů.` : 'Žádný den nebyl zkopírován.',
+      copied.length ? `Odesláno žádostí: ${copied.length} z ${dates.length} dnů.` : 'Žádná žádost nebyla odeslána.',
       ...skipped.map(({ date, reason }) => `${copyDateLabel(date)}: ${reason}`),
-    ].join('\n'), !copied.length);
+      ...(smsWarning ? [smsWarning] : []),
+    ].join('\n'), !copied.length || Boolean(smsWarning));
     if (copied.length) await driverShiftOverview.refresh();
   } catch (error) {
     accountError('copy-shift-status', error, version);

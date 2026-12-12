@@ -135,6 +135,12 @@ export function createReservationSmsNotifications({
     };
   }
 
+  async function notifyShiftChange(name, description) {
+    const sent = await sendSms(ownerPhone, `Taxi Koblížek: ${name} odeslal žádost o směnu: ${description}.`,
+      `Směna zaměstnance ${name}`);
+    return { warning: sent ? null : 'Žádost je uložená, ale SMS majiteli se nepodařilo odeslat.' };
+  }
+
   async function notifyBookingChange(before, after) {
     if (!needsEmployeeUpdate(before, clock())) return { warning: null };
     const context = `Rezervace ${before.id}`;
@@ -244,5 +250,5 @@ export function createReservationSmsNotifications({
     };
   }
 
-  return { notifyNewBooking, notifyBookingChange, sendDailyDigest, start };
+  return { notifyNewBooking, notifyShiftChange, notifyBookingChange, sendDailyDigest, start };
 }
