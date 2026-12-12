@@ -1123,7 +1123,9 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('owner-shift-requests').replaceChildren();
   byId('fleet-status').replaceChildren();
   byId('driver-capacity').replaceChildren();
+  byId('dialog-capacity').replaceChildren();
   message('driver-capacity-status');
+  message('dialog-capacity-status');
   fleetVehicles = [];
   localFleet = false;
   byId('local-fleet-form').hidden = true;
@@ -1199,17 +1201,78 @@ function accountError(id, error, version) {
 
 async function loadDriverCapacity(day, version, request) {
   const root = byId('driver-capacity');
+  const copyToDialog = () => {
+    byId('dialog-capacity').replaceChildren(...Array.from(root.children, (node) => node.cloneNode(true)));
+    byId('dialog-capacity-status').textContent = byId('driver-capacity-status').textContent;
+    byId('dialog-capacity-status').className = byId('driver-capacity-status').className;
+  };
   root.replaceChildren();
   message('driver-capacity-status', 'Načítám přehled oblastí…');
+  copyToDialog();
   try {
     const result = await api(`driver-shift-capacity?date=${encodeURIComponent(day)}`);
     if (version !== accountVersion || request !== calendarVersion) return;
+    const note = document.createElement('p');
+    note.textContent = 'Rozpis směn u všech aut je orientační plán, nikoli rezervace konkrétního auta. Při schválení nebo výměně se může změnit. Aktuální výběr auta v aplikaci je uveden zvlášť jako „Právě vybráno“. Volné časy u vašich povolených aut jsou časy pro vaši další směnu; vaše vlastní směny je také omezují. Čekající žádosti auta neblokují.';
+    root.append(note);
+    if (result.unknownVehicles) {
+      const warning = document.createElement('p');
+      warning.textContent = 'Některá směna nemá určené auto. Volné časy mohou být omezené; kontaktujte majitele.';
+      warning.className = 'capacity-warning';
+      root.append(warning);
+    }
+    if (!result.vehicles.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'Ve vozovém parku nejsou žádná vozidla. Obraťte se na majitele.';
+      root.append(empty);
+    }
+    for (const vehicle of result.vehicles) {
+      const section = document.createElement('section');
+      section.className = 'capacity-vehicle';
+      const heading = document.createElement('h4');
+      heading.textContent = `${vehicle.name} · ${vehicle.plate}`;
+      section.append(heading);
+      if (!vehicle.permitted) {
+        const status = document.createElement('p');
+        status.textContent = 'Toto auto nemáte povolené.';
+        section.append(status);
+      }
+      if (vehicle.unavailable) {
+        const status = document.createElement('p');
+        status.className = 'capacity-entry capacity-unavailable';
+        status.textContent = 'Mimo provoz';
+        section.append(status);
+      }
+      if (vehicle.selectedBy) {
+        const current = document.createElement('p');
+        current.className = 'capacity-current';
+        current.textContent = `Právě vybráno: ${vehicle.selectedBy.own ? 'vy' : vehicle.selectedBy.name}`;
+        section.append(current);
+      }
+      const entries = [
+        ...vehicle.shifts.map((shift) => ({ ...shift, kind: shift.own ? 'own' : 'other' })),
+        ...vehicle.free.map((interval) => ({ ...interval, kind: 'free' })),
+      ].sort((a, b) => a.startAt.localeCompare(b.startAt));
+      if (!entries.length) {
+        const empty = document.createElement('p');
+        empty.textContent = vehicle.permitted ? 'Ve vybraný den není znám žádný volný čas ani plánovaná směna.'
+          : 'Ve vybraný den není plánovaná žádná směna.';
+        section.append(empty);
+      }
+      for (const entry of entries) {
+        const row = document.createElement('p');
+        row.className = `capacity-entry capacity-${entry.kind}`;
+        const label = entry.kind === 'free' ? 'Volné pro mou směnu'
+          : entry.kind === 'own' ? 'Moje směna · plán' : `Směna: ${entry.name} · plán`;
+        row.textContent = `${label} · ${formatRange(entry)}`;
+        section.append(row);
+      }
+      root.append(section);
+    }
     if (!result.areas.length) {
-      root.textContent = 'Nemáte povolenou žádnou oblast. Obraťte se na majitele.';
-    } else {
-      const note = document.createElement('p');
-      note.textContent = 'Volné časy jsou orientační podle současného plánu. Při schválení může systém auta přerozdělit. Povolená vozidla nastavuje majitel u zaměstnance v dispečinku.';
-      root.append(note);
+      const empty = document.createElement('p');
+      empty.textContent = 'Nemáte povolenou žádnou oblast. Obraťte se na majitele.';
+      root.append(empty);
     }
     for (const area of result.areas) {
       const section = document.createElement('section');
@@ -1228,24 +1291,14 @@ async function loadDriverCapacity(day, version, request) {
           `${shift.name} · ${formatRange(shift)}`).join('; ')}`;
         section.append(pending);
       }
-      if (!area.vehicles.length) {
-        const empty = document.createElement('p');
-        empty.textContent = 'Nemáte přiřazené žádné vozidlo.';
-        section.append(empty);
-      }
-      for (const vehicle of area.vehicles) {
-        const detail = document.createElement('p');
-        const availability = vehicle.unavailable ? 'mimo provoz'
-          : vehicle.free.length ? `volné časy: ${vehicle.free.map(formatRange).join('; ')}` : 'žádný volný čas';
-        detail.textContent = `${vehicle.name} · ${vehicle.plate} · ${availability}`;
-        section.append(detail);
-      }
       root.append(section);
     }
     message('driver-capacity-status', result.baseConfigured ? ''
       : 'Nemáte nastavenou výchozí základnu; bez ní nelze přijímat automatické rezervace.');
   } catch (error) {
     if (version === accountVersion && request === calendarVersion) accountError('driver-capacity-status', error, version);
+  } finally {
+    if (version === accountVersion && request === calendarVersion) copyToDialog();
   }
 }
 

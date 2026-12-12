@@ -354,8 +354,11 @@ export function createApp(filename, accounts, publicUrl = null, {
   }
   async function reconcileFleet() {
     const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
-    const plan = store.planFleet(vehicles, claims, clock());
-    if (!plan) throw new HttpError(503, 'Obsazenost vozidel vyžaduje kontrolu majitele.');
+    const ignored = store.fleetSyncIgnored();
+    const { plan, unresolved } = store.planFleetParts(vehicles, claims, clock());
+    if (unresolved.some((id) => !ignored?.includes(id))) {
+      throw new HttpError(503, 'Obsazenost vozidel vyžaduje kontrolu majitele.');
+    }
     store.finishFleetSync(plan);
   }
   function fleetShifts() {
@@ -424,8 +427,13 @@ export function createApp(filename, accounts, publicUrl = null, {
         ...(ids.includes(vehicle.id) ? [{ username: driver.username, name: driver.name }] : []),
       ],
     }));
-    if (!store.planFleet(next, claims, clock())) throw new HttpError(409, 'Změnou by nebyly pokryté schválené směny.');
-    return true;
+    const before = store.planFleetParts(vehicles, claims, clock());
+    const after = store.planFleetParts(next, claims, clock());
+    const assignedKeys = new Set(assigned.map(({ id }) => `shift:${id}`));
+    if (after.unresolved.some((key) => !before.unresolved.includes(key) || assignedKeys.has(key) || key === `claim:${driver.username}`)) {
+      throw new HttpError(409, 'Změnou by nebyly pokryté schválené směny. Zkontrolujte povolená a provozuschopná auta všech řidičů se souběžnou směnou.');
+    }
+    return { ignored: before.unresolved };
   }
   async function notifyBooking(id) {
     if (!smsSender) return {};
@@ -501,7 +509,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           ? await staff.request(req.method, path, body, query) : await withFleetLock(async () => {
           const needsSync = await guardStaffMutation(req.method, path, body);
           if (!needsSync) return staff.request(req.method, path, body, query);
-          store.beginFleetSync();
+          store.beginFleetSync(needsSync.ignored ?? null);
           try {
             const result = await staff.request(req.method, path, body, query);
             await reconcileFleet();
@@ -1117,7 +1125,7 @@ export function createApp(filename, accounts, publicUrl = null, {
           requireRole(user, 'driver');
           const { day, start, end } = calendarBounds(query);
           return await withFleetLock(async () => {
-            const [vehicles, drivers] = await Promise.all([fleet(), activeDrivers()]);
+            const [vehicles, drivers, claims] = await Promise.all([fleet(), activeDrivers(), fleetClaims()]);
             const planning = new Map(store.planning().map((entry) => [entry.driver, entry]));
             const profile = planning.get(user.username);
             const names = new Map(drivers.map(({ username, name }) => [username, name]));
@@ -1126,7 +1134,23 @@ export function createApp(filename, accounts, publicUrl = null, {
               request.driver !== user.username && request.status === 'pending' && request.kind !== 'remove');
             const now = new Date(Math.ceil(Date.parse(clock()) / 60000) * 60000).toISOString();
             const from = now > start ? now : start;
-            const assigned = vehicles.filter((vehicle) => vehicle.drivers.some(({ username }) => username === user.username));
+            const vehicleSchedule = vehicles.map(({ id: vehicleId, name, plate, unavailable, drivers: permittedDrivers }) => {
+              const permitted = permittedDrivers.some(({ username }) => username === user.username);
+              const busy = shifts.filter((shift) => shift.driver === user.username
+                || shift.vehicleId === vehicleId || shift.vehicleId === null)
+                .map(({ startAt, endAt }) => ({ busyFrom: startAt, endAt }));
+              const selected = [...claims].find(([, id]) => id === vehicleId);
+              return {
+                name, plate, unavailable, permitted,
+                selectedBy: selected ? { name: names.get(selected[0]) ?? selected[0], own: selected[0] === user.username } : null,
+                shifts: shifts.filter((shift) => shift.vehicleId === vehicleId)
+                  .map(({ driver, startAt, endAt }) => ({
+                    name: names.get(driver) ?? driver, own: driver === user.username, startAt, endAt,
+                  })),
+                free: permitted && !unavailable && from < end
+                  ? freeIntervals([{ startAt: from, endAt: end }], busy, from, end) : [],
+              };
+            });
             const areas = dispatchBases.filter(({ id }) => profile?.areas.includes(id)).map(({ id, name }) => ({
               id, name,
               shifts: shifts.filter(({ driver }) => driver !== user.username && planning.get(driver)?.areas.includes(id))
@@ -1135,18 +1159,12 @@ export function createApp(filename, accounts, publicUrl = null, {
                 .flatMap((request) => (request.kind === 'day' ? request.payload.intervals : [request])
                   .filter((interval) => interval.startAt < end && interval.endAt > start)
                   .map(({ startAt, endAt }) => ({ name: names.get(request.driver) ?? request.driver, startAt, endAt }))),
-              vehicles: assigned.map(({ id: vehicleId, name: vehicleName, plate, unavailable }) => {
-                const busy = shifts.filter((shift) => shift.driver === user.username
-                  || shift.vehicleId === vehicleId || shift.vehicleId === null)
-                  .map(({ startAt, endAt }) => ({ busyFrom: startAt, endAt }));
-                return {
-                  name: vehicleName, plate, unavailable,
-                  free: !unavailable && from < end
-                    ? freeIntervals([{ startAt: from, endAt: end }], busy, from, end) : [],
-                };
-              }),
+              vehicles: vehicleSchedule.filter(({ permitted }) => permitted),
             }));
-            return send(res, 200, { date: day, baseConfigured: Boolean(profile?.baseId), areas });
+            return send(res, 200, {
+              date: day, baseConfigured: Boolean(profile?.baseId), areas, vehicles: vehicleSchedule,
+              unknownVehicles: shifts.some(({ vehicleId }) => !vehicleId),
+            });
           });
         }
         case 'GET /api/shifts':

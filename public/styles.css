@@ -106,6 +106,16 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .message { color: #145942; }
 .message:empty { margin: 0; }
 .message.error { color: #a4262c; }
+.capacity-vehicle { border: 1px solid var(--dispatch-border); border-radius: .65rem; padding: .7rem; margin: .7rem 0; }
+.capacity-vehicle h4 { margin: 0 0 .4rem; overflow-wrap: anywhere; }
+.capacity-vehicle p { margin: .3rem 0; }
+.capacity-entry { border-left: .3rem solid; border-radius: .3rem; padding: .35rem .55rem; overflow-wrap: anywhere; }
+.capacity-free { border-color: #227047; background: #e7f5eb; color: #164b2f; }
+.capacity-own { border-color: #2660a3; background: #e8f1fc; color: #194879; }
+.capacity-other { border-color: #aa6311; background: #fff1dc; color: #633d0e; }
+.capacity-unavailable, .capacity-warning { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
+.capacity-warning { border-left: .3rem solid; padding: .45rem .6rem; }
+.capacity-current { font-weight: 750; }
 .account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 #driver, #owner { margin-top: 1.25rem; }
 #driver h3, #owner h3 { margin-top: 1.5rem; }

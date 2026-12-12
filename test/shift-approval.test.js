@@ -355,6 +355,21 @@ test('changing permitted cars replans future shifts without moving an occupied c
   assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 409);
 });
 
+test('two overlapping shifts can move between three permitted cars', async (t) => {
+  const { request, owner, driver1, driver2, submit, decision, vehicles } = await setup(t);
+  vehicles[0].employees = [{ id: 'employee-1' }];
+  vehicles[1].employees.push({ id: 'employee-1' });
+  vehicles.push({ id: 'car-3', name: 'Auto 3', plate: '3A3', employees: [{ id: 'employee-2' }] });
+  const one = await (await submit(driver1)).json();
+  const two = await (await submit(driver2)).json();
+  assert.equal((await decision(one.id, true, 'car-1')).status, 200);
+  assert.equal((await decision(two.id, true, 'car-2')).status, 200);
+  assert.equal((await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-2'] }, owner)).status, 200);
+  const fleet = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver1').vehicleId, 'car-2');
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver2').vehicleId, 'car-3');
+});
+
 test('adding a permitted car remains possible while another shift has no operational car', async (t) => {
   const { request, owner, driver1, submit, decision } = await setup(t);
   assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-2'] }, owner)).status, 200);
@@ -363,6 +378,81 @@ test('adding a permitted car remains possible while another shift has no operati
   assert.equal((await request('fleet-status', 'PUT', { vehicleId: 'car-1', unavailable: true }, owner)).status, 200);
   assert.equal((await request('driver/employees/employee-2', 'PUT', { vehicleIds: ['car-1', 'car-2'] }, owner)).status, 200);
   assert.equal((await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-1'] }, owner)).status, 200);
+});
+
+test('changing a car can replan overlapping shifts despite an unrelated unplanned shift', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-unrelated-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const { request, owner, driver1, driver2, submit, decision, vehicles, close } = await setup(t, true, filename);
+  t.after(async () => { await close(); await rm(directory, { recursive: true, force: true }); });
+  vehicles.push({ id: 'car-3', name: 'Auto 3', plate: '3A3', employees: [{ id: 'employee-1' }] });
+  const one = await (await submit(driver1)).json();
+  const two = await (await submit(driver2)).json();
+  assert.equal((await decision(one.id, true, 'car-1')).status, 200);
+  assert.equal((await decision(two.id, true, 'car-2')).status, 200);
+  const database = new DatabaseSync(filename);
+  try {
+    database.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)')
+      .run('former-driver', '2027-01-08T07:00:00.000Z', '2027-01-08T15:00:00.000Z');
+  } finally { database.close(); }
+  const response = await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-3'] }, owner);
+  assert.equal(response.status, 200);
+  const fleet = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver1').vehicleId, 'car-3');
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver2').vehicleId, 'car-2');
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'former-driver').vehicleId, null);
+});
+
+test('permission change with an unrelated unplanned shift recovers after a lost response and restart', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-permission-recovery-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const { request, owner, driver1, submit, decision, vehicles, staff, close } = await setup(t, true, filename);
+  let restarted;
+  t.after(async () => {
+    await close();
+    if (restarted?.listening) await new Promise((resolve) => restarted.close(resolve));
+    await rm(directory, { recursive: true, force: true });
+  });
+  vehicles[1].employees.push({ id: 'employee-1' });
+  const shift = await (await submit(driver1)).json();
+  assert.equal((await decision(shift.id, true, 'car-1')).status, 200);
+  const database = new DatabaseSync(filename);
+  try {
+    database.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)')
+      .run('former-driver', '2027-01-08T07:00:00.000Z', '2027-01-08T15:00:00.000Z');
+  } finally { database.close(); }
+  const original = staff.request;
+  let lost = false;
+  let recoveryFailed = false;
+  staff.request = async (method, path, body) => {
+    if (lost && !recoveryFailed && path === '/api/dispatch-staff/vehicle-claims') {
+      recoveryFailed = true;
+      throw new Error('Simulated recovery outage');
+    }
+    const result = await original(method, path, body);
+    if (!lost && method === 'PUT' && path === '/api/driver/employees/employee-1') {
+      lost = true;
+      throw new Error('Simulated lost permission response');
+    }
+    return result;
+  };
+  assert.equal((await request('driver/employees/employee-1', 'PUT', { vehicleIds: ['car-2'] }, owner)).status, 500);
+  assert.equal(recoveryFailed, true);
+  await close();
+  restarted = createApp(filename, accounts, null, { staff, clock: () => now, integrationKey: 'integration-key' });
+  restarted.listen(0, '127.0.0.1');
+  await once(restarted, 'listening');
+  const base = `http://127.0.0.1:${restarted.address().port}/api`;
+  const login = await fetch(`${base}/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'owner', code: 'owner-code' }),
+  });
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const fleetResponse = await fetch(`${base}/fleet-status`, { headers: { Cookie: cookie } });
+  assert.equal(fleetResponse.status, 200);
+  const fleet = await fleetResponse.json();
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver1').vehicleId, 'car-2');
+  assert.equal(fleet.shifts.find(({ driver }) => driver === 'former-driver').vehicleId, null);
 });
 
 test('legacy shifts without cars do not prevent assigning permissions one driver at a time', async (t) => {
@@ -439,4 +529,25 @@ test('driver sees colleagues by permitted area and free assigned cars account fo
   data = await (await capacity()).json();
   assert.equal(data.areas[0].vehicles[0].unavailable, true);
   assert.deepEqual(data.areas[0].vehicles[0].free, []);
+});
+
+test('driver sees consecutive planned users of permitted cars and the actual current user', async (t) => {
+  const { request, driver1, driver2, submit, decision, claim } = await setup(t);
+  const first = await (await submit(driver1)).json();
+  assert.equal((await decision(first.id, true, 'car-1')).status, 200);
+  const second = await (await request('shifts', 'POST', {
+    startAt: endAt, endAt: '2027-01-05T22:00:00.000Z',
+  }, driver2)).json();
+  assert.equal((await decision(second.id, true, 'car-1')).status, 200);
+  assert.equal((await claim('driver1', 'car-1')).status, 200);
+  const data = await (await request('driver-shift-capacity?date=2027-01-05', 'GET', undefined, driver1)).json();
+  assert.deepEqual(data.areas, []);
+  assert.deepEqual(data.vehicles[0].selectedBy, { name: 'Driver 1', own: true });
+  assert.deepEqual(data.vehicles[0].shifts, [
+    { name: 'Driver 1', own: true, startAt, endAt },
+    { name: 'Driver 2', own: false, startAt: endAt, endAt: '2027-01-05T22:00:00.000Z' },
+  ]);
+  assert.equal(data.vehicles[1].permitted, false);
+  assert.deepEqual(data.vehicles[1].free, []);
+  assert.equal(data.unknownVehicles, false);
 });

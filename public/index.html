@@ -100,8 +100,7 @@
         <section id="driver-shifts-panel" aria-labelledby="driver-shifts-tab" hidden>
         <p>Klepnutím na dnešní nebo budoucí den požádáte o změnu dostupnosti. Stávající směny platí až do schválení majitelem.</p>
         <section class="owner-workspace-card" aria-labelledby="driver-capacity-title">
-          <h3 id="driver-capacity-title">Směny a volná auta podle oblastí</h3>
-          <p>Směny kolegů jsou uvedené podle jejich aktuálně povolených oblastí, nikoli podle skutečné polohy. Volné časy vycházejí z vašich přiřazených aut a schválených směn ve všech oblastech. Čekající žádosti auto neblokují; dostupnost se při schvalování ověří znovu.</p>
+          <h3 id="driver-capacity-title">Auta, směny a předání</h3>
           <div id="driver-capacity"></div>
           <p class="message" id="driver-capacity-status" role="status"></p>
         </section>
@@ -113,6 +112,11 @@
             <button type="button" class="secondary" id="close-day-availability" autofocus>Zavřít</button>
           </div>
           <p class="message" id="day-availability-status" role="status"></p>
+        <section aria-labelledby="dialog-capacity-title">
+          <h4 id="dialog-capacity-title">Auta a směny ve vybraný den</h4>
+          <div id="dialog-capacity"></div>
+          <p class="message" id="dialog-capacity-status" role="status"></p>
+        </section>
         <form id="day-availability" class="day-availability" hidden>
           <label>Režim dostupnosti
             <select id="day-availability-mode">

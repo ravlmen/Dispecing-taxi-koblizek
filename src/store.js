@@ -92,6 +92,8 @@ export function openStore(filename) {
   try {
     const columns = db.prepare('PRAGMA table_info(bookings)').all();
     const shiftColumns = db.prepare('PRAGMA table_info(shifts)').all();
+    const syncColumns = db.prepare('PRAGMA table_info(fleet_sync)').all();
+    if (!syncColumns.some(({ name }) => name === 'ignored_shifts')) db.exec('ALTER TABLE fleet_sync ADD COLUMN ignored_shifts TEXT');
     if (!shiftColumns.some(({ name }) => name === 'vehicle_id')) db.exec('ALTER TABLE shifts ADD COLUMN vehicle_id TEXT');
     db.exec('CREATE INDEX IF NOT EXISTS shifts_vehicle_time ON shifts (vehicle_id, start_at, end_at)');
     if (!columns.some(({ name }) => name === 'driver')) db.exec('ALTER TABLE bookings ADD COLUMN driver TEXT');
@@ -428,15 +430,16 @@ export function openStore(filename) {
 
   const requestRecord = (row) => row && { ...row, payload: JSON.parse(row.payload) };
   const requestSnapshot = (driver, start, end) => daySnapshot.all(driver, end, start);
-  function planFleet(vehicles, claims, now, extraPins = new Map()) {
+  function planFleetParts(vehicles, claims, now, extraPins = new Map()) {
     const shifts = futureVehicleShifts.all(now);
     const pins = new Map(extraPins);
     const activeDrivers = new Set();
+    const unknown = new Set();
     for (const shift of shifts) {
       if (shift.startAt <= now && shift.endAt > now) {
         activeDrivers.add(shift.driver);
         const selected = claims.has(shift.driver) ? claims.get(shift.driver) : shift.vehicleId;
-        if (!selected && !claims.has(shift.driver)) return null;
+        if (!selected && !claims.has(shift.driver)) unknown.add(shift.id);
         if (selected) pins.set(shift.id, selected);
       }
     }
@@ -447,7 +450,31 @@ export function openStore(filename) {
       shifts.push({ id, driver, startAt: now, endAt: new Date(Date.parse(now) + 1).toISOString(), vehicleId });
       pins.set(id, vehicleId);
     }
-    return assignFleet(shifts, vehicles, pins);
+    shifts.sort((a, b) => a.startAt.localeCompare(b.startAt));
+    const groups = [];
+    for (const shift of shifts) {
+      const last = groups.at(-1);
+      if (!last || shift.startAt >= last.endAt) groups.push({ shifts: [shift], endAt: shift.endAt });
+      else {
+        last.shifts.push(shift);
+        if (shift.endAt > last.endAt) last.endAt = shift.endAt;
+      }
+    }
+    const plan = new Map();
+    const unresolved = [];
+    for (const group of groups) {
+      const allocation = group.shifts.some(({ id }) => unknown.has(id)) ? null : assignFleet(group.shifts, vehicles, pins);
+      if (!allocation) {
+        unresolved.push(...group.shifts.map(({ id, driver }) => id > 0 ? `shift:${id}` : `claim:${driver}`));
+      } else {
+        for (const [id, vehicle] of allocation) plan.set(id, vehicle);
+      }
+    }
+    return { plan, unresolved };
+  }
+  function planFleet(vehicles, claims, now, extraPins = new Map()) {
+    const { plan, unresolved } = planFleetParts(vehicles, claims, now, extraPins);
+    return unresolved.length ? null : plan;
   }
   function applyFleetPlan(plan) {
     for (const [id, vehicle] of plan) {
@@ -703,8 +730,14 @@ export function openStore(filename) {
       return { shift };
     }),
     planFleet,
-    beginFleetSync: () => db.prepare('INSERT OR IGNORE INTO fleet_sync (id) VALUES (1)').run(),
+    planFleetParts,
+    beginFleetSync: (ignored = null) => db.prepare('INSERT OR IGNORE INTO fleet_sync (id, ignored_shifts) VALUES (1, ?)').run(
+      ignored === null ? null : JSON.stringify(ignored)),
     fleetSyncPending: () => Boolean(db.prepare('SELECT 1 FROM fleet_sync WHERE id = 1').get()),
+    fleetSyncIgnored: () => {
+      const value = db.prepare('SELECT ignored_shifts FROM fleet_sync WHERE id = 1').get()?.ignored_shifts;
+      return value === null || value === undefined ? null : JSON.parse(value);
+    },
     finishFleetSync: (plan) => write(() => {
       applyFleetPlan(plan);
       db.prepare('DELETE FROM fleet_sync WHERE id = 1').run();
