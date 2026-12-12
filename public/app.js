@@ -32,6 +32,7 @@ const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
 const quickShift = byId('quick-shift');
 let quickShiftInterval = null;
+let quickShiftSelectionVersion = 0;
 const showCopyShifts = byId('show-copy-shifts');
 const copyShiftsForm = byId('copy-shifts');
 const copyFrom = copyShiftsForm.elements.namedItem('from');
@@ -68,13 +69,23 @@ let assignmentsVersion = '';
 let assignmentsRequest = 0;
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
-  input: driverDay, load: (from, to) => overview('driver', from, to),
+  input: driverDay,
+  load: async (from, to) => {
+    const shifts = driverWorkspace === 'shifts';
+    const [calendar, fleet] = await Promise.all([
+      overview('driver', from, to),
+      shifts ? api(`driver-fleet-calendar?${new URLSearchParams({ from, to })}`) : Promise.resolve(null),
+    ]);
+    return fleet ? { ...calendar, vehicleDays: fleet.days } : calendar;
+  },
   dayDetails: driverDayReservations,
   showBookings: () => driverWorkspace === 'rides',
+  showFleet: () => driverWorkspace === 'shifts',
   compactMonth: true,
   compactMonthLabel: 'Moje směna',
   compactShiftMarker: () => ({ text: '✓', title: 'Mám naplánovanou směnu' }),
   onEditDay: (day) => void openDayAvailability(day),
+  onSelectFree: (day, interval) => void openDayAvailability(day, interval),
   onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
 });
 const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
@@ -1086,7 +1097,8 @@ function setDriverWorkspace(workspace) {
   byId('driver-rides-panel').hidden = !rides;
   byId('driver-shifts-panel').hidden = rides;
   byId('driver-calendar-heading').textContent = rides ? 'Přehled jízd v kalendáři' : 'Zadávání směn';
-  driverShiftOverview.render();
+  if (user?.role === 'driver') void driverShiftOverview.refresh();
+  else driverShiftOverview.render();
 }
 
 function setOwnerWorkspace(workspace) {
@@ -1368,6 +1380,7 @@ async function loadDriverCapacity(day, version, request) {
           row.dataset.freeStart = entry.startAt;
           row.dataset.freeEnd = entry.endAt;
           row.dataset.vehicle = `${vehicle.name} · ${vehicle.plate}`;
+          row.dataset.vehicleId = vehicle.id;
         }
         section.append(row);
       }
@@ -1522,8 +1535,9 @@ function loadDayAvailability(day, shifts, availability) {
   dayAvailabilityForm.hidden = false;
 }
 
-async function openDayAvailability(day) {
+async function openDayAvailability(day, selection) {
   const request = ++availabilityEditorVersion;
+  const selectionVersion = ++quickShiftSelectionVersion;
   const version = accountVersion;
   dayAvailabilityDialog.dataset.day = day;
   quickShift.hidden = true;
@@ -1539,11 +1553,27 @@ async function openDayAvailability(day) {
   if (!dayAvailabilityDialog.open) dayAvailabilityDialog.showModal();
   try {
     const { shifts, availability, requests } = await api(`driver-calendar?date=${encodeURIComponent(day)}`);
-    if (request !== availabilityEditorVersion || !dayAvailabilityDialog.open) return;
+    if (request !== availabilityEditorVersion || selectionVersion !== quickShiftSelectionVersion || !dayAvailabilityDialog.open) return;
     const pending = requests.find((entry) => entry.kind === 'day' && entry.status === 'pending'
       && localDay(entry.startAt) === day);
     loadDayAvailability(day, shifts, pending?.payload ?? availability);
     message('day-availability-status');
+    if (selection) {
+      const capacity = await api(`driver-shift-capacity?date=${encodeURIComponent(day)}`);
+      if (request !== availabilityEditorVersion || !dayAvailabilityDialog.open) return;
+      const vehicle = capacity.vehicles.find(({ id, permitted, unavailable }) =>
+        id === selection.vehicleId && permitted && !unavailable);
+      const latestStart = new Date(Math.ceil((Date.now() + 60000) / 60000) * 60000).toISOString();
+      const free = vehicle?.free.find((interval) => interval.endAt >= selection.endAt &&
+        (interval.startAt <= selection.startAt || (selection.startAt < latestStart && interval.startAt <= latestStart)));
+      if (!free) {
+        message('day-availability-status', 'Volný čas se mezitím změnil. Vyberte prosím některý z aktuálních volných časů níže.', true);
+        void loadDriverCapacity(day, version, calendarVersion);
+        return;
+      }
+      selectQuickShift({ startAt: free.startAt > selection.startAt ? free.startAt : selection.startAt,
+        endAt: selection.endAt, vehicleId: vehicle.id }, `${vehicle.name} · ${vehicle.plate}`);
+    }
   } catch (error) {
     if (request === availabilityEditorVersion && dayAvailabilityDialog.open) {
       accountError('day-availability-status', error, version);
@@ -1551,24 +1581,29 @@ async function openDayAvailability(day) {
   }
 }
 
-byId('dialog-capacity').addEventListener('click', (event) => {
-  const button = event.target.closest('.capacity-select');
-  if (!button || byId('dialog-capacity').dataset.day !== dayAvailabilityDialog.dataset.day) return;
-  const row = button.parentElement;
-  const start = Math.max(Date.parse(row.dataset.freeStart), Math.ceil((Date.now() + 60000) / 60000) * 60000);
-  if (start >= Date.parse(row.dataset.freeEnd)) {
+function selectQuickShift(interval, vehicle) {
+  const start = Math.max(Date.parse(interval.startAt), Math.ceil((Date.now() + 60000) / 60000) * 60000);
+  if (start >= Date.parse(interval.endAt)) {
     quickShift.hidden = false;
     quickShiftInterval = null;
     message('quick-shift-status', 'Tento volný čas už uplynul. Obnovte kalendář.', true);
     return;
   }
-  quickShiftInterval = { startAt: row.dataset.freeStart, endAt: row.dataset.freeEnd };
+  quickShiftInterval = interval;
   quickShift.elements.namedItem('from').value = localMinute(start).slice(-5);
-  quickShift.elements.namedItem('to').value = localMinute(row.dataset.freeEnd).slice(-5);
-  byId('quick-shift-selection').textContent = `${row.dataset.vehicle} · ${formatRange(quickShiftInterval)}`;
+  quickShift.elements.namedItem('to').value = localMinute(interval.endAt).slice(-5);
+  byId('quick-shift-selection').textContent = `${vehicle} · ${formatRange(interval)}`;
   quickShift.hidden = false;
   message('quick-shift-status');
   quickShift.elements.namedItem('from').focus();
+}
+
+byId('dialog-capacity').addEventListener('click', (event) => {
+  const button = event.target.closest('.capacity-select');
+  if (!button || byId('dialog-capacity').dataset.day !== dayAvailabilityDialog.dataset.day) return;
+  quickShiftSelectionVersion += 1;
+  const row = button.parentElement;
+  selectQuickShift({ startAt: row.dataset.freeStart, endAt: row.dataset.freeEnd, vehicleId: row.dataset.vehicleId }, row.dataset.vehicle);
 });
 
 closeDayAvailability.addEventListener('click', () => dayAvailabilityDialog.close());
@@ -1983,7 +2018,7 @@ bindForm('quick-shift', async (form) => {
   message('quick-shift-status', 'Odesílám žádost…');
   let notice;
   try {
-    notice = await api('shifts', 'POST', interval);
+    notice = await api('shifts', 'POST', { ...interval, freeVehicleId: quickShiftInterval.vehicleId });
   } catch (error) {
     accountError('quick-shift-status', error, version);
     return;

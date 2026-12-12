@@ -745,3 +745,79 @@ test('driver sees consecutive planned users of permitted cars and the actual cur
   assert.deepEqual(data.vehicles[1].free, []);
   assert.equal(data.unknownVehicles, false);
 });
+
+test('fleet calendar shows each permitted car, colleagues and free gaps across days', async (t) => {
+  const { request, owner, driver1, driver2, decision, vehicles } = await setup(t);
+  const path = 'driver-fleet-calendar?from=2027-01-05&to=2027-01-07';
+  assert.equal((await request(path)).status, 401);
+  assert.equal((await request(path, 'GET', undefined, owner)).status, 403);
+  assert.equal((await request('driver-fleet-calendar?from=2027-01-01&to=2027-02-02', 'GET', undefined, driver1)).status, 400);
+  assert.deepEqual((await (await request(path, 'GET', undefined, driver1)).json()).days['2027-01-05'].vehicles.map(({ id }) => id), ['car-1']);
+  vehicles[1].employees.push({ id: 'employee-1' });
+  for (const [startAt, endAt] of [
+    ['2027-01-05T13:00:00.000Z', '2027-01-05T17:00:00.000Z'],
+    ['2027-01-05T19:00:00.000Z', '2027-01-05T20:00:00.000Z'],
+  ]) {
+    const pending = await (await request('shifts', 'POST', { startAt, endAt }, driver2)).json();
+    assert.equal((await decision(pending.id, true, 'car-1')).status, 200);
+  }
+  const read = async () => (await (await request(path, 'GET', undefined, driver1)).json()).days;
+  let days = await read();
+  const first = days['2027-01-05'].vehicles.find(({ id }) => id === 'car-1');
+  assert.deepEqual(first.shifts.map(({ name, own }) => ({ name, own })), [
+    { name: 'Driver 2', own: false }, { name: 'Driver 2', own: false },
+  ]);
+  assert.deepEqual(first.free, [
+    { startAt: '2027-01-04T23:00:00.000Z', endAt: '2027-01-05T13:00:00.000Z' },
+    { startAt: '2027-01-05T17:00:00.000Z', endAt: '2027-01-05T19:00:00.000Z' },
+    { startAt: '2027-01-05T20:00:00.000Z', endAt: '2027-01-05T23:00:00.000Z' },
+  ]);
+  assert.deepEqual(days['2027-01-05'].vehicles.find(({ id }) => id === 'car-2').free,
+    [{ startAt: '2027-01-04T23:00:00.000Z', endAt: '2027-01-05T23:00:00.000Z' }]);
+  assert.deepEqual(days['2027-01-06'].vehicles[0].free,
+    [{ startAt: '2027-01-05T23:00:00.000Z', endAt: '2027-01-06T23:00:00.000Z' }]);
+  const overlapping = {
+    startAt: '2027-01-05T14:00:00.000Z', endAt: '2027-01-05T15:00:00.000Z', freeVehicleId: 'car-1',
+  };
+  assert.equal((await request('shifts', 'POST', overlapping, driver1)).status, 409);
+  assert.equal((await (await request('shift-requests', 'GET', undefined, driver1)).json()).length, 0);
+  assert.equal((await request('shifts', 'POST', { ...overlapping, freeVehicleId: 'car-2' }, driver1)).status, 201);
+  const own = await (await request('shifts', 'POST', {
+    startAt: '2027-01-05T17:00:00.000Z', endAt: '2027-01-05T18:00:00.000Z',
+  }, driver1)).json();
+  assert.equal((await decision(own.id, true, 'car-2')).status, 200);
+  days = await read();
+  assert.equal(days['2027-01-05'].vehicles.find(({ id }) => id === 'car-2').shifts[0].own, true);
+  assert.deepEqual(days['2027-01-05'].vehicles.find(({ id }) => id === 'car-1').free[1],
+    { startAt: '2027-01-05T18:00:00.000Z', endAt: '2027-01-05T19:00:00.000Z' });
+  assert.equal((await request('fleet-status', 'PUT', { vehicleId: 'car-1', unavailable: true }, owner)).status, 200);
+  days = await read();
+  const unavailable = days['2027-01-05'].vehicles.find(({ id }) => id === 'car-1');
+  assert.equal(unavailable.unavailable, true);
+  assert.deepEqual(unavailable.free, []);
+  assert.equal((await request('shifts', 'POST', {
+    startAt: '2027-01-05T21:00:00.000Z', endAt: '2027-01-05T22:00:00.000Z', freeVehicleId: 'car-1',
+  }, driver1)).status, 409);
+});
+
+test('fleet calendar conservatively blocks unknown vehicles and clips overnight shifts', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-calendar-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const { request, driver1, vehicles, close } = await setup(t, true, filename);
+  t.after(async () => { await close(); await rm(directory, { recursive: true, force: true }); });
+  vehicles[1].employees.push({ id: 'employee-1' });
+  const database = new DatabaseSync(filename);
+  try {
+    const insert = database.prepare('INSERT INTO shifts (driver, start_at, end_at, vehicle_id) VALUES (?, ?, ?, ?)');
+    insert.run('driver2', '2027-01-05T21:00:00.000Z', '2027-01-06T01:00:00.000Z', null);
+  } finally { database.close(); }
+  const result = await (await request('driver-fleet-calendar?from=2027-01-05&to=2027-01-07', 'GET', undefined, driver1)).json();
+  assert.equal(result.days['2027-01-05'].unknownVehicles, true);
+  assert.equal(result.days['2027-01-06'].unknownVehicles, true);
+  for (const vehicle of result.days['2027-01-05'].vehicles) {
+    assert.deepEqual(vehicle.free, [{ startAt: '2027-01-04T23:00:00.000Z', endAt: '2027-01-05T21:00:00.000Z' }]);
+  }
+  for (const vehicle of result.days['2027-01-06'].vehicles) {
+    assert.deepEqual(vehicle.free, [{ startAt: '2027-01-06T01:00:00.000Z', endAt: '2027-01-06T23:00:00.000Z' }]);
+  }
+});

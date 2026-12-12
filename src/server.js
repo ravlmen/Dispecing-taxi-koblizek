@@ -198,6 +198,16 @@ function calendarBounds(query) {
   return dayBounds(new URLSearchParams(query).get('date'));
 }
 
+function periodBounds(query) {
+  const params = new URLSearchParams(query);
+  const from = dateOnly(params.get('from'));
+  const to = dateOnly(params.get('to'));
+  if (to <= from || Date.parse(to) - Date.parse(from) > 31 * 86400000) {
+    throw new HttpError(400, 'Přehled může zobrazit nejvýše 31 dní.');
+  }
+  return { from, to };
+}
+
 function dayAvailability({ day, start, end }, mode, ranges) {
   if (!['available', 'all-day', 'unavailable', 'off'].includes(mode) ||
       !Array.isArray(ranges) || ranges.length > 48 || (['all-day', 'off'].includes(mode) && ranges.length)) {
@@ -255,6 +265,24 @@ function freeIntervals(shifts, bookings, start, end) {
     if (cursor < limit) free.push({ startAt: cursor, endAt: limit });
   }
   return free;
+}
+
+function vehicleSchedules(vehicles, shifts, username, names, claims, start, end, now) {
+  const from = now > start ? now : start;
+  return vehicles.map(({ id, name, plate, unavailable, drivers: permittedDrivers }) => {
+    const permitted = permittedDrivers.some((driver) => driver.username === username);
+    const busy = shifts.filter((shift) => shift.driver === username || shift.vehicleId === id || shift.vehicleId === null)
+      .map(({ startAt, endAt }) => ({ busyFrom: startAt, endAt }));
+    const selected = [...claims].find(([, vehicleId]) => vehicleId === id);
+    return {
+      id, name, plate, unavailable, permitted,
+      selectedBy: selected ? { name: names.get(selected[0]) ?? selected[0], own: selected[0] === username } : null,
+      shifts: shifts.filter((shift) => shift.vehicleId === id)
+        .map(({ driver, startAt, endAt }) => ({ name: names.get(driver) ?? driver, own: driver === username, startAt, endAt })),
+      free: permitted && !unavailable && from < end
+        ? freeIntervals([{ startAt: from, endAt: end }], busy, from, end) : [],
+    };
+  });
 }
 
 export function createApp(filename, accounts, publicUrl = null, {
@@ -1064,12 +1092,7 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'GET /api/owner-calendar-overview': {
           const owner = path === '/api/owner-calendar-overview';
           requireRole(user, owner ? 'owner' : 'driver');
-          const params = new URLSearchParams(query);
-          const from = dateOnly(params.get('from'));
-          const to = dateOnly(params.get('to'));
-          if (to <= from || Date.parse(to) - Date.parse(from) > 31 * 86400000) {
-            throw new HttpError(400, 'Přehled může zobrazit nejvýše 31 dní.');
-          }
+          const { from, to } = periodBounds(query);
           const overview = store.calendarOverview(from, to, dayBounds(from).start, dayBounds(to).start,
             owner ? null : user.username);
           if (owner) overview.bookings = store.calendarBookings(dayBounds(from).start, dayBounds(to).start);
@@ -1130,6 +1153,28 @@ export function createApp(filename, accounts, publicUrl = null, {
             requests: store.shiftRequests(user.username, clock()).filter((request) => request.startAt < end && request.endAt > start),
           });
         }
+        case 'GET /api/driver-fleet-calendar': {
+          requireRole(user, 'driver');
+          const { from, to } = periodBounds(query);
+          return await withFleetLock(async () => {
+            const [vehicles, drivers] = await Promise.all([fleet(), activeDrivers()]);
+            const names = new Map(drivers.map(({ username, name }) => [username, name]));
+            const shifts = store.calendarShifts(dayBounds(from).start, dayBounds(to).start);
+            const now = new Date(Math.ceil(Date.parse(clock()) / 60000) * 60000).toISOString();
+            const days = {};
+            for (let day = from; day < to; day = shiftDay(day)) {
+              const { start, end } = dayBounds(day);
+              const dayShifts = shifts.filter((shift) => shift.startAt < end && shift.endAt > start);
+              const schedule = vehicleSchedules(vehicles, dayShifts, user.username, names, new Map(), start, end, now);
+              days[day] = {
+                vehicles: schedule.filter((vehicle) => vehicle.permitted || vehicle.shifts.some((shift) => shift.own))
+                  .map(({ selectedBy, ...vehicle }) => vehicle),
+                unknownVehicles: dayShifts.some(({ vehicleId }) => !vehicleId),
+              };
+            }
+            return send(res, 200, { days });
+          });
+        }
         case 'GET /api/driver-shift-capacity': {
           requireRole(user, 'driver');
           const { day, start, end } = calendarBounds(query);
@@ -1142,24 +1187,7 @@ export function createApp(filename, accounts, publicUrl = null, {
             const pending = store.shiftRequests(null, clock()).filter((request) =>
               request.driver !== user.username && request.status === 'pending' && request.kind !== 'remove');
             const now = new Date(Math.ceil(Date.parse(clock()) / 60000) * 60000).toISOString();
-            const from = now > start ? now : start;
-            const vehicleSchedule = vehicles.map(({ id: vehicleId, name, plate, unavailable, drivers: permittedDrivers }) => {
-              const permitted = permittedDrivers.some(({ username }) => username === user.username);
-              const busy = shifts.filter((shift) => shift.driver === user.username
-                || shift.vehicleId === vehicleId || shift.vehicleId === null)
-                .map(({ startAt, endAt }) => ({ busyFrom: startAt, endAt }));
-              const selected = [...claims].find(([, id]) => id === vehicleId);
-              return {
-                name, plate, unavailable, permitted,
-                selectedBy: selected ? { name: names.get(selected[0]) ?? selected[0], own: selected[0] === user.username } : null,
-                shifts: shifts.filter((shift) => shift.vehicleId === vehicleId)
-                  .map(({ driver, startAt, endAt }) => ({
-                    name: names.get(driver) ?? driver, own: driver === user.username, startAt, endAt,
-                  })),
-                free: permitted && !unavailable && from < end
-                  ? freeIntervals([{ startAt: from, endAt: end }], busy, from, end) : [],
-              };
-            });
+            const vehicleSchedule = vehicleSchedules(vehicles, shifts, user.username, names, claims, start, end, now);
             const areas = dispatchBases.filter(({ id }) => profile?.areas.includes(id)).map(({ id, name }) => ({
               id, name,
               shifts: shifts.filter(({ driver }) => driver !== user.username && planning.get(driver)?.areas.includes(id))
@@ -1411,7 +1439,26 @@ export function createApp(filename, accounts, publicUrl = null, {
           if (start <= clock() || end <= start) {
             throw new HttpError(400, 'Směna musí začít v budoucnosti a skončit až po začátku.');
           }
-          const shift = store.createShiftRequest(user.username, 'add', start, end, {}, clock());
+          let shift;
+          if (Object.hasOwn(body, 'freeVehicleId')) {
+            const vehicleId = text(body.freeVehicleId, 'Vozidlo', 80);
+            const { start: dayStart, end: dayEnd } = dayBounds(localDay(start));
+            if (end > dayEnd) throw new HttpError(400, 'Vybraný volný čas nesmí přesahovat konec dne.');
+            shift = await withFleetLock(async () => {
+              const now = clock();
+              if (start <= now) throw new HttpError(400, 'Začátek směny musí být v budoucnosti.');
+              const vehicles = await fleet();
+              const shifts = store.calendarShifts(dayStart, dayEnd);
+              const schedule = vehicleSchedules(vehicles, shifts, user.username, new Map(), new Map(), dayStart, dayEnd, now);
+              const vehicle = schedule.find(({ id }) => id === vehicleId);
+              if (!vehicle?.free.some((interval) => interval.startAt <= start && interval.endAt >= end)) {
+                throw new HttpError(409, 'Volný čas se mezitím změnil. Obnovte kalendář a vyberte jiný úsek.');
+              }
+              return store.createShiftRequest(user.username, 'add', start, end, {}, now);
+            });
+          } else {
+            shift = store.createShiftRequest(user.username, 'add', start, end, {}, clock());
+          }
           const format = new Intl.DateTimeFormat('cs-CZ', {
             timeZone: 'Europe/Prague', dateStyle: 'short', timeStyle: 'short',
           });

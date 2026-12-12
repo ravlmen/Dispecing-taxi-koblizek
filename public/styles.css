@@ -214,6 +214,17 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   overflow: hidden; overflow-wrap: anywhere; padding: .2rem; border-radius: .25rem;
   background: #fff; color: #382600; font-size: .7rem; line-height: 1.25;
 }
+.driver-fleet-legend { display: flex; flex-wrap: wrap; gap: .35rem; }
+.driver-fleet-legend span { border-radius: .3rem; padding: .18rem .4rem; font-size: .8rem; }
+.driver-fleet-calendar button.shift-calendar-date::after { display: none; }
+.driver-fleet-long-date { display: none; }
+.driver-fleet-entries { text-align: left; }
+.driver-fleet-vehicle { display: grid; gap: .2rem; min-width: 0; padding: .3rem; border: 1px solid #d4dce4; border-radius: .4rem; background: white; }
+.driver-fleet-vehicle strong { font-size: .75rem; line-height: 1.25; overflow-wrap: anywhere; }
+.driver-fleet-entry { display: block; width: 100%; padding: .25rem .3rem; border: 0; border-radius: .25rem; text-align: left; font-size: .73rem; line-height: 1.25; overflow-wrap: anywhere; }
+.driver-fleet-select { cursor: pointer; text-decoration: underline; }
+.driver-fleet-select:hover { box-shadow: inset 0 0 0 2px #227047; }
+.driver-fleet-notice { color: #46596f; font-size: .73rem; }
 .shift-calendar-more-mobile { display: none; }
 .dispatch-address { position: relative; display: grid; gap: .3rem; min-width: 0; }
 .dispatch-address small { color: #46596f; font-weight: normal; }
@@ -224,6 +235,13 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .shift-calendar-day .shift-chip { font-size: 1rem; padding: .35rem .65rem; }
 @media (max-width: 42rem) {
   .shift-calendar-week { grid-template-columns: 1fr; }
+  .shift-calendar-month.driver-fleet-calendar { grid-template-columns: 1fr; }
+  .driver-fleet-calendar .shift-calendar-weekday, .driver-fleet-calendar .shift-calendar-blank,
+  .driver-fleet-short-date { display: none; }
+  .driver-fleet-long-date { display: inline; }
+  .driver-fleet-calendar button.shift-calendar-date { text-align: left; }
+  .driver-fleet-vehicle strong, .driver-fleet-entry, .driver-fleet-notice { font-size: .9rem; }
+  .driver-fleet-select { min-height: 2.75rem; }
   .shift-calendar-month .shift-calendar-cell { padding: .13rem; min-height: 3rem; }
   .shift-calendar-month .shift-chip { padding: .12rem .16rem; font-size: .69rem; }
   .shift-calendar-month .shift-calendar-bookings-count { padding-inline: .2rem; }

@@ -72,7 +72,7 @@ function bindPeriodDrag(grid, move) {
 export function createShiftCalendar(root, {
   input, load, selectedDriver = () => '', onDrivers, onError, onSelectDay, dayDetails,
   showBookings = () => Boolean(dayDetails), onEditDay, compactMonth = false,
-  bookingItems, showShifts = () => true, onPeriod,
+  bookingItems, showShifts = () => true, onPeriod, showFleet = () => false, onSelectFree,
   compactMonthLabel = 'Počet řidičů ve službě',
   compactShiftMarker = ({ count, names: driverNames, filtered }) => ({
     text: filtered ? '✓' : `${count}×`,
@@ -106,6 +106,11 @@ export function createShiftCalendar(root, {
   const bookingLegend = element('span', 'Rezervace · počet vyzvednutí', 'shift-calendar-bookings');
   legend.append(bookingLegend);
   bookingLegend.hidden = !showBookings();
+  const fleetLegend = element('span', '', 'driver-fleet-legend');
+  fleetLegend.append(element('span', 'Moje směna', 'capacity-own'), element('span', 'Směna kolegy', 'capacity-other'),
+    element('span', 'Volno pro mě', 'capacity-free'), element('span', 'Mimo provoz', 'capacity-unavailable'));
+  legend.append(fleetLegend);
+  fleetLegend.hidden = true;
   const viewButtons = new Map([
     ['month', button('Měsíc')], ['week', button('Týden')], ['day', button('Den')],
   ]);
@@ -147,8 +152,10 @@ export function createShiftCalendar(root, {
   function render() {
     const withBookings = showBookings();
     const withShifts = showShifts();
+    const withFleet = showFleet() && !withBookings && Boolean(result?.vehicleDays);
     bookingLegend.hidden = !withBookings;
-    for (const item of shiftLegendItems) item.hidden = !withShifts;
+    fleetLegend.hidden = !withFleet;
+    for (const item of shiftLegendItems) item.hidden = !withShifts || withFleet;
     if (compactShiftLegend) compactShiftLegend.textContent = view === 'month' ? compactMonthLabel : 'Směna';
     if (!result) return;
     const { start, end, shifts, daysOff, drivers, bookingDays } = result;
@@ -159,6 +166,7 @@ export function createShiftCalendar(root, {
     const today = localDay(Date.now());
     const hasFocus = grid.contains(document.activeElement);
     grid.className = `shift-calendar-grid shift-calendar-${view}`;
+    if (withFleet) grid.classList.add('driver-fleet-calendar');
     grid.replaceChildren();
     if (view === 'month') {
       grid.append(...weekdays.map((name) => element('span', name, 'shift-calendar-weekday')));
@@ -175,6 +183,10 @@ export function createShiftCalendar(root, {
       const dayButton = button(view === 'month' ? String(utcDate(day).getUTCDate()) : dayFormat.format(utcDate(day)),
         bookings ? `${dayLabel} · Rezervace: ${bookings}` : dayLabel);
       dayButton.classList.add('shift-calendar-date');
+      if (withFleet && view === 'month') {
+        dayButton.replaceChildren(element('span', String(utcDate(day).getUTCDate()), 'driver-fleet-short-date'),
+          element('span', dayLabel, 'driver-fleet-long-date'));
+      }
       dayButton.setAttribute('aria-pressed', String(selected));
       if (day === today) dayButton.setAttribute('aria-current', 'date');
       if (withBookings && dayDetails) dayButton.setAttribute('aria-controls', dayDetails.id);
@@ -211,7 +223,50 @@ export function createShiftCalendar(root, {
       }
       if (!compact && withShifts && !entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
       const list = element('ul', '', 'shift-calendar-entries');
-      if (compact) {
+      if (withFleet) {
+        const { vehicles, unknownVehicles } = result.vehicleDays[day];
+        list.classList.add('driver-fleet-entries');
+        if (unknownVehicles) list.append(element('li', 'Neurčené auto · volné časy jsou omezené', 'capacity-warning'));
+        if (!vehicles.length) list.append(element('li', 'Žádné povolené auto', 'capacity-warning'));
+        for (const vehicle of vehicles) {
+          const item = element('li', '', 'driver-fleet-vehicle');
+          const heading = element('strong', `${vehicle.name} · ${vehicle.plate}`);
+          item.append(heading);
+          if (!vehicle.permitted) item.append(element('span', 'Není povolené', 'driver-fleet-notice'));
+          if (vehicle.unavailable) item.append(element('span', 'Mimo provoz', 'driver-fleet-entry capacity-unavailable'));
+          const times = [
+            ...vehicle.shifts.map((shift) => ({ ...shift, kind: shift.own ? 'own' : 'other' })),
+            ...vehicle.free.map((interval) => ({ ...interval, kind: 'free' })),
+          ].sort((a, b) => a.startAt.localeCompare(b.startAt));
+          const time = (instant, endBoundary) => {
+            if (instant <= dayStart) return '00:00';
+            if (endBoundary && instant >= dayEnd) return '24:00';
+            const local = localMinute(instant);
+            const choices = pragueInstants(local);
+            return local.slice(-5) + (choices.length > 1 ? (instant === choices[0] ? ' (letní)' : ' (zimní)') : '');
+          };
+          for (const entry of times) {
+            const range = `${time(entry.startAt, false)}–${time(entry.endAt, true)}`;
+            const text = entry.kind === 'free' ? `Volno ${range}` : entry.kind === 'own'
+              ? `Moje ${range}` : `${entry.name} ${range}`;
+            if (entry.kind === 'free' && editable && onSelectFree) {
+              const control = button(text, `${dayLabel}, ${vehicle.name}, volno ${range}`);
+              control.className = 'driver-fleet-entry driver-fleet-select capacity-free';
+              control.addEventListener('click', () => {
+                choose(day);
+                onSelectFree(day, { vehicleId: vehicle.id, startAt: entry.startAt, endAt: entry.endAt });
+              });
+              item.append(control);
+            } else {
+              item.append(element('span', text, `driver-fleet-entry capacity-${entry.kind}`));
+            }
+          }
+          if (!times.length && !vehicle.unavailable) {
+            item.append(element('span', day < today ? 'Minulý den' : 'Žádný volný čas', 'driver-fleet-notice'));
+          }
+          list.append(item);
+        }
+      } else if (compact) {
         list.classList.add('shift-calendar-entries-compact');
         const driversOnShift = new Set(dayShifts.map(({ driver }) => driver));
         if (driversOnShift.size) {
