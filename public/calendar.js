@@ -56,6 +56,22 @@ export function pragueInstants(value) {
     .filter((at) => localMinute(at) === value);
 }
 
+export function shiftWithinFreeInterval(day, from, to, interval) {
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(from) || !/^([01]\d|2[0-3]):[0-5]\d$/.test(to)) {
+    throw new Error('Zadejte začátek i konec směny.');
+  }
+  const starts = pragueInstants(`${day}T${from}`);
+  const ends = pragueInstants(`${to === '00:00' ? shiftDay(day) : day}T${to}`);
+  if (starts.length !== 1 || ends.length !== 1) {
+    throw new Error('Tento čas není při změně času jednoznačný nebo neexistuje. Zvolte jiný.');
+  }
+  const [startAt] = starts, [endAt] = ends;
+  if (startAt < interval.startAt || endAt > interval.endAt || startAt >= endAt) {
+    throw new Error('Směna musí ležet celá ve vybraném volném čase.');
+  }
+  return { startAt, endAt };
+}
+
 export function slotsOn(day) {
   const start = pragueInstants(`${day}T00:00`)[0];
   const end = pragueInstants(`${shiftDay(day)}T00:00`)[0];

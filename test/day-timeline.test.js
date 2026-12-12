@@ -1,9 +1,28 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants } from '../public/calendar.js';
+import { filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants, shiftWithinFreeInterval } from '../public/calendar.js';
 
 const booking = (id, from, to) => ({
   booking: { id, busyFrom: pragueInstants(from)[0], endAt: pragueInstants(to)[0] },
+});
+
+test('a suggested shift stays inside the selected car’s free time, including midnight', () => {
+  const day = '2027-01-05';
+  const free = { startAt: pragueInstants(`${day}T15:00`)[0], endAt: pragueInstants('2027-01-06T00:00')[0] };
+  assert.deepEqual(shiftWithinFreeInterval(day, '15:00', '00:00', free), free);
+  assert.deepEqual(shiftWithinFreeInterval(day, '16:00', '20:00', free), {
+    startAt: pragueInstants(`${day}T16:00`)[0], endAt: pragueInstants(`${day}T20:00`)[0],
+  });
+  assert.throws(() => shiftWithinFreeInterval(day, '14:59', '20:00', free), /volném čase/);
+  assert.throws(() => shiftWithinFreeInterval(day, '16:00', '15:00', free), /volném čase/);
+  assert.throws(() => shiftWithinFreeInterval(day, '25:00', '20:00', free), /Zadejte/);
+});
+
+test('suggested shifts reject ambiguous or nonexistent Prague clock-change times', () => {
+  const autumn = { startAt: pragueInstants('2027-10-31T00:00')[0], endAt: pragueInstants('2027-11-01T00:00')[0] };
+  const spring = { startAt: pragueInstants('2027-03-28T00:00')[0], endAt: pragueInstants('2027-03-29T00:00')[0] };
+  assert.throws(() => shiftWithinFreeInterval('2027-10-31', '02:30', '05:00', autumn), /jednoznačný/);
+  assert.throws(() => shiftWithinFreeInterval('2027-03-28', '02:30', '05:00', spring), /neexistuje/);
 });
 
 test('owner filters reservations by driver and source without losing unassigned or DEMO bookings', () => {
