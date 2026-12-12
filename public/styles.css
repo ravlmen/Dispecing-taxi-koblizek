@@ -116,6 +116,11 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .capacity-unavailable, .capacity-warning { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
 .capacity-warning { border-left: .3rem solid; padding: .45rem .6rem; }
 .capacity-current { font-weight: 750; }
+.assignment-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr)); gap: .75rem; }
+.assignment-grid fieldset { min-width: 0; border: 1px solid var(--dispatch-border); border-radius: .65rem; }
+.assignment-grid legend { font-weight: 750; }
+.assignment-grid label { display: flex; align-items: center; gap: .55rem; margin: .45rem 0; overflow-wrap: anywhere; }
+.assignment-grid input { width: auto; flex: none; }
 .account { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; }
 #driver, #owner { margin-top: 1.25rem; }
 #driver h3, #owner h3 { margin-top: 1.5rem; }

@@ -62,6 +62,8 @@ let overviewDrivers = [];
 let fleetVehicles = [];
 let localFleet = false;
 let fleetVersion = 0;
+let assignmentsVersion = '';
+let assignmentsRequest = 0;
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay, load: (from, to) => overview('driver', from, to),
@@ -1087,12 +1089,88 @@ function setDriverWorkspace(workspace) {
 
 function setOwnerWorkspace(workspace) {
   const bookings = workspace === 'bookings';
-  byId('owner-shifts-tab').setAttribute('aria-pressed', String(!bookings));
+  const shifts = workspace === 'shifts';
+  const assignments = workspace === 'assignments';
+  byId('owner-shifts-tab').setAttribute('aria-pressed', String(shifts));
   byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
-  byId('owner-shifts-panel').hidden = bookings;
+  byId('owner-assignments-tab').setAttribute('aria-pressed', String(assignments));
+  byId('owner-shifts-panel').hidden = !shifts;
   byId('owner-calendar-panel').hidden = !bookings;
+  byId('owner-assignments-panel').hidden = !assignments;
 }
 
+async function loadFleetAssignments() {
+  const version = accountVersion;
+  const request = ++assignmentsRequest;
+  const root = byId('owner-assignments-list');
+  const save = byId('owner-assignments-save');
+  save.disabled = true;
+  assignmentsVersion = '';
+  root.replaceChildren();
+  message('owner-assignments-status', 'Načítám zaměstnance a vozidla…');
+  try {
+    const result = await api('fleet-status');
+    if (version !== accountVersion || request !== assignmentsRequest || user?.role !== 'owner') return;
+    assignmentsVersion = result.assignmentVersion;
+    if (!result.drivers.length || !result.vehicles.length) {
+      root.textContent = !result.drivers.length ? 'Nejsou žádní zaměstnanci.' : 'Ve vozovém parku nejsou žádná vozidla.';
+    }
+    const grid = document.createElement('div');
+    grid.className = 'assignment-grid';
+    for (const driver of result.drivers) {
+      const group = document.createElement('fieldset');
+      group.dataset.driver = driver.username;
+      const legend = document.createElement('legend');
+      legend.textContent = driver.name;
+      group.append(legend);
+      for (const vehicle of result.vehicles) {
+        const label = document.createElement('label');
+        const checkbox = document.createElement('input');
+        checkbox.type = 'checkbox';
+        checkbox.value = vehicle.id;
+        checkbox.checked = vehicle.drivers.some(({ username }) => username === driver.username);
+        const description = document.createElement('span');
+        description.textContent = `${vehicle.name} · ${vehicle.plate}${vehicle.unavailable ? ' · mimo provoz' : ''}`;
+        label.append(checkbox, description);
+        group.append(label);
+      }
+      grid.append(group);
+    }
+    root.append(grid);
+    save.disabled = !result.drivers.length;
+    message('owner-assignments-status');
+    return true;
+  } catch (error) {
+    if (version === accountVersion && request === assignmentsRequest) accountError('owner-assignments-status', error, version);
+  }
+  return false;
+}
+
+byId('owner-assignments-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const version = accountVersion;
+  const save = byId('owner-assignments-save');
+  const assignments = [...byId('owner-assignments-list').querySelectorAll('fieldset')].map((group) => ({
+    driver: group.dataset.driver,
+    vehicleIds: [...group.querySelectorAll('input:checked')].map((input) => input.value),
+  }));
+  void (async () => {
+    await withButton(save, async () => {
+      try {
+        await api('fleet-assignments', 'PUT', { version: assignmentsVersion, assignments });
+        if (version !== accountVersion) return;
+        if (await loadFleetAssignments() && version === accountVersion) {
+          message('owner-assignments-status', 'Přiřazení aut bylo ověřeno a uloženo.');
+        }
+      } catch (error) {
+        accountError('owner-assignments-status', error, version);
+      }
+    });
+    if (!assignmentsVersion) save.disabled = true;
+  })();
+});
+byId('owner-assignments-reload').addEventListener('click', () => void loadFleetAssignments());
+byId('owner-assignments-list').addEventListener('change', () => message('owner-assignments-status'));
 byId('driver-rides-tab').addEventListener('click', () => setDriverWorkspace('rides'));
 byId('driver-shifts-tab').addEventListener('click', () => setDriverWorkspace('shifts'));
 byId('owner-shifts-tab').addEventListener('click', () => {
@@ -1102,6 +1180,10 @@ byId('owner-shifts-tab').addEventListener('click', () => {
 byId('owner-calendar-tab').addEventListener('click', () => {
   setOwnerWorkspace('bookings');
   void loadOwnerBookingsCalendar();
+});
+byId('owner-assignments-tab').addEventListener('click', () => {
+  setOwnerWorkspace('assignments');
+  void loadFleetAssignments();
 });
 byId('edit-driver-day').addEventListener('click', () => {
   if (driverDay.value && driverDay.value >= localDay(Date.now())) void openDayAvailability(driverDay.value);
@@ -1122,6 +1204,11 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('shift-request-list').replaceChildren();
   byId('owner-shift-requests').replaceChildren();
   byId('fleet-status').replaceChildren();
+  byId('owner-assignments-list').replaceChildren();
+  byId('owner-assignments-save').disabled = true;
+  assignmentsVersion = '';
+  assignmentsRequest += 1;
+  message('owner-assignments-status');
   byId('driver-capacity').replaceChildren();
   byId('dialog-capacity').replaceChildren();
   message('driver-capacity-status');

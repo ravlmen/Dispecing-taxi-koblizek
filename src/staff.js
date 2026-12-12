@@ -10,6 +10,7 @@ const internalRoutes = new Set([
   'GET /api/dispatch-staff/sms-recipients',
   'GET /api/dispatch-staff/vehicle-claims',
   'PUT /api/dispatch-staff/vehicle-claims',
+  'PUT /api/dispatch-staff/vehicle-assignments',
 ]);
 
 export function createStaffClient(base, key) {

@@ -42,6 +42,22 @@ async function setup(t, managed = true, filename = ':memory:', clock = () => now
         claims.set(body.driverId, body.vehicleId);
         return Response.json({ status: body.vehicleId ? 'claimed' : 'released' });
       }
+      if (path === '/api/dispatch-staff/vehicle-assignments' && method === 'PUT') {
+        for (const { id, expected, vehicleIds } of body.assignments) {
+          const current = vehicles.filter(({ employees }) => employees.some((employee) => employee.id === id)).map((vehicle) => vehicle.id);
+          if (current.length !== expected.length || current.some((vehicle) => !expected.includes(vehicle)) ||
+              (claims.get(id) && !vehicleIds.includes(claims.get(id)))) {
+            return Response.json({ error: 'Přiřazení se změnilo.' }, { status: 409 });
+          }
+        }
+        for (const { id, vehicleIds } of body.assignments) {
+          for (const vehicle of vehicles) {
+            vehicle.employees = vehicle.employees.filter((employee) => employee.id !== id);
+            if (vehicleIds.includes(vehicle.id)) vehicle.employees.push({ id });
+          }
+        }
+        return Response.json({ saved: true });
+      }
       if (path === '/api/driver/vehicles' && method === 'GET') return Response.json({ vehicles });
       if (path === '/api/dispatch-staff/login') return Response.json(drivers.find(({ username }) => username === body.username));
       if (method === 'PUT' && path.startsWith('/api/driver/employees/')) {
@@ -368,6 +384,140 @@ test('two overlapping shifts can move between three permitted cars', async (t) =
   const fleet = await (await request('fleet-status', 'GET', undefined, owner)).json();
   assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver1').vehicleId, 'car-2');
   assert.equal(fleet.shifts.find(({ driver }) => driver === 'driver2').vehicleId, 'car-3');
+});
+
+test('owner can atomically exchange permitted cars for two overlapping shifts', async (t) => {
+  const { request, owner, driver1, driver2, submit, decision } = await setup(t);
+  const one = await (await submit(driver1)).json();
+  const two = await (await submit(driver2)).json();
+  assert.equal((await decision(one.id, true, 'car-1')).status, 200);
+  assert.equal((await decision(two.id, true, 'car-2')).status, 200);
+  const initial = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  const assignments = [
+    { driver: 'driver1', vehicleIds: ['car-2'] },
+    { driver: 'driver2', vehicleIds: ['car-1'] },
+  ];
+  assert.equal((await request('fleet-assignments', 'PUT', { version: initial.assignmentVersion, assignments }, driver1)).status, 403);
+  assert.equal((await request('fleet-assignments', 'PUT', { version: initial.assignmentVersion, assignments }, owner)).status, 200);
+  const after = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal(after.shifts.find(({ driver }) => driver === 'driver1').vehicleId, 'car-2');
+  assert.equal(after.shifts.find(({ driver }) => driver === 'driver2').vehicleId, 'car-1');
+  assert.equal((await request('fleet-assignments', 'PUT', { version: initial.assignmentVersion, assignments }, owner)).status, 409);
+
+  const impossible = [
+    { driver: 'driver1', vehicleIds: [] },
+    { driver: 'driver2', vehicleIds: ['car-1', 'car-2'] },
+  ];
+  const denied = await request('fleet-assignments', 'PUT', { version: after.assignmentVersion, assignments: impossible }, owner);
+  assert.equal(denied.status, 409);
+  assert.match((await denied.json()).error, /Driver 1.*05\.01\.27.*8:00/);
+  const unchanged = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal(unchanged.assignmentVersion, after.assignmentVersion);
+  assert.deepEqual(unchanged.shifts.map(({ driver, vehicleId }) => ({ driver, vehicleId })),
+    after.shifts.map(({ driver, vehicleId }) => ({ driver, vehicleId })));
+});
+
+test('local fleet assignments are saved and replanned together', async (t) => {
+  const { request, owner, driver1, driver2, submit, decision } = await setup(t, false);
+  const car1 = await (await request('local-fleet', 'PUT', {
+    name: 'Auto 1', plate: '1A1', drivers: ['driver1'],
+  }, owner)).json();
+  const car2 = await (await request('local-fleet', 'PUT', {
+    name: 'Auto 2', plate: '2A2', drivers: ['driver2'],
+  }, owner)).json();
+  const one = await (await submit(driver1)).json();
+  const two = await (await submit(driver2)).json();
+  assert.equal((await decision(one.id, true, car1.id)).status, 200);
+  assert.equal((await decision(two.id, true, car2.id)).status, 200);
+  const before = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  const response = await request('fleet-assignments', 'PUT', {
+    version: before.assignmentVersion,
+    assignments: [
+      { driver: 'driver1', vehicleIds: [car2.id] },
+      { driver: 'driver2', vehicleIds: [car1.id] },
+    ],
+  }, owner);
+  assert.equal(response.status, 200);
+  const after = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal(after.shifts.find(({ driver }) => driver === 'driver1').vehicleId, car2.id);
+  assert.equal(after.shifts.find(({ driver }) => driver === 'driver2').vehicleId, car1.id);
+});
+
+test('lost batch assignment response is reconciled without a partial swap', async (t) => {
+  const { request, owner, staff } = await setup(t);
+  const original = staff.request;
+  staff.request = async (method, path, body) => {
+    const response = await original(method, path, body);
+    if (method === 'PUT' && path === '/api/dispatch-staff/vehicle-assignments') {
+      throw new Error('Simulated lost batch response');
+    }
+    return response;
+  };
+  const before = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.equal((await request('fleet-assignments', 'PUT', {
+    version: before.assignmentVersion,
+    assignments: [
+      { driver: 'driver1', vehicleIds: ['car-2'] },
+      { driver: 'driver2', vehicleIds: ['car-1'] },
+    ],
+  }, owner)).status, 500);
+  const after = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.deepEqual(after.vehicles.map(({ id, drivers }) => [id, drivers.map(({ username }) => username)]), [
+    ['car-1', ['driver2']], ['car-2', ['driver1']],
+  ]);
+});
+
+test('a rejected batch does not leave pre-existing uncovered shifts locked', async (t) => {
+  const directory = await mkdtemp(join(tmpdir(), 'taxi-fleet-batch-rejected-'));
+  const filename = join(directory, 'taxi.sqlite');
+  const { request, owner, vehicles, staff, close } = await setup(t, true, filename);
+  t.after(async () => { await close(); await rm(directory, { recursive: true, force: true }); });
+  for (const vehicle of vehicles) vehicle.employees = [];
+  const database = new DatabaseSync(filename);
+  try {
+    const insert = database.prepare('INSERT INTO shifts (driver, start_at, end_at) VALUES (?, ?, ?)');
+    insert.run('driver1', startAt, endAt);
+    insert.run('driver2', startAt, endAt);
+  } finally { database.close(); }
+  const original = staff.request;
+  let reject = true;
+  staff.request = async (method, path, body) => {
+    if (reject && method === 'PUT' && path === '/api/dispatch-staff/vehicle-assignments') {
+      reject = false;
+      return Response.json({ error: 'Přiřazení se mezitím změnilo.' }, { status: 409 });
+    }
+    return original(method, path, body);
+  };
+  const before = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  const changes = {
+    version: before.assignmentVersion,
+    assignments: [
+      { driver: 'driver1', vehicleIds: ['car-1'] },
+      { driver: 'driver2', vehicleIds: ['car-2'] },
+    ],
+  };
+  assert.equal((await request('fleet-assignments', 'PUT', changes, owner)).status, 409);
+  assert.equal((await request('fleet-status', 'GET', undefined, owner)).status, 200);
+  assert.equal((await request('fleet-assignments', 'PUT', changes, owner)).status, 200);
+  const after = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  assert.deepEqual(after.shifts.map(({ driver, vehicleId }) => ({ driver, vehicleId })), [
+    { driver: 'driver1', vehicleId: 'car-1' }, { driver: 'driver2', vehicleId: 'car-2' },
+  ]);
+});
+
+test('batch assignment cannot revoke a car actually selected by a driver', async (t) => {
+  const { request, owner, claim } = await setup(t);
+  assert.equal((await claim('driver1', 'car-1')).status, 200);
+  const fleet = await (await request('fleet-status', 'GET', undefined, owner)).json();
+  const response = await request('fleet-assignments', 'PUT', {
+    version: fleet.assignmentVersion,
+    assignments: [
+      { driver: 'driver1', vehicleIds: [] },
+      { driver: 'driver2', vehicleIds: ['car-1', 'car-2'] },
+    ],
+  }, owner);
+  assert.equal(response.status, 409);
+  assert.match((await response.json()).error, /Driver 1.*uvolnit/);
 });
 
 test('adding a permitted car remains possible while another shift has no operational car', async (t) => {

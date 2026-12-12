@@ -49,7 +49,7 @@ function send(res, status, value, headers = {}) {
   res.end(status === 204 ? undefined : JSON.stringify(value));
 }
 
-async function readJson(req) {
+async function readJson(req, limit = 4096) {
   if (req.headers['content-type']?.split(';')[0].trim() !== 'application/json') {
     throw new HttpError(415, 'Požadavek musí být ve formátu JSON.');
   }
@@ -57,7 +57,7 @@ async function readJson(req) {
   let length = 0;
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     length += chunk.length;
-    if (length > 4096) {
+    if (length > limit) {
       req.resume();
       throw new HttpError(413, 'Požadavek je příliš velký.');
     }
@@ -351,6 +351,15 @@ export function createApp(filename, accounts, publicUrl = null, {
       if (username) claims.set(username, vehicleId);
     }
     return claims;
+  }
+  function fleetAssignmentVersion(vehicles, drivers) {
+    const snapshot = {
+      drivers: drivers.map(({ id, username }) => [id ?? username, username]).sort((a, b) => a[1].localeCompare(b[1])),
+      vehicles: vehicles.map(({ id, unavailable, drivers: permitted }) => ({
+        id, unavailable, drivers: permitted.map(({ username }) => username).sort(),
+      })).sort((a, b) => a.id.localeCompare(b.id)),
+    };
+    return createHash('sha256').update(JSON.stringify(snapshot)).digest('hex');
   }
   async function reconcileFleet() {
     const [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
@@ -1181,10 +1190,88 @@ export function createApp(filename, accounts, publicUrl = null, {
         }
         case 'GET /api/fleet-status': {
           requireRole(user, 'owner');
-          return await withFleetLock(async () => send(res, 200, {
-            vehicles: await fleet(), shifts: fleetShifts(),
-            local: !staff, drivers: await activeDrivers(),
-          }));
+          return await withFleetLock(async () => {
+            const [vehicles, drivers] = await Promise.all([fleet(), activeDrivers()]);
+            return send(res, 200, {
+              vehicles, shifts: fleetShifts(), local: !staff, drivers,
+              assignmentVersion: fleetAssignmentVersion(vehicles, drivers),
+            });
+          });
+        }
+        case 'PUT /api/fleet-assignments': {
+          requireRole(user, 'owner');
+          const body = await readJson(req, 65536);
+          return await withFleetLock(async () => {
+            const [vehicles, drivers, claims] = await Promise.all([fleet(), activeDrivers(), fleetClaims()]);
+            if (body.version !== fleetAssignmentVersion(vehicles, drivers)) {
+              throw new HttpError(409, 'Přiřazení nebo stav vozidel se mezitím změnil. Obnovte přehled.');
+            }
+            const assignments = body.assignments;
+            if (!Array.isArray(assignments) || assignments.length !== drivers.length ||
+                new Set(assignments.map((entry) => entry?.driver)).size !== drivers.length ||
+                assignments.some((entry) => !entry || !drivers.some(({ username }) => username === entry.driver) ||
+                  !Array.isArray(entry.vehicleIds) || new Set(entry.vehicleIds).size !== entry.vehicleIds.length ||
+                  entry.vehicleIds.some((id) => typeof id !== 'string' || !vehicles.some((vehicle) => vehicle.id === id)))) {
+              throw new HttpError(400, 'Vyberte platné zaměstnance a vozidla.');
+            }
+            const choices = new Map(assignments.map(({ driver, vehicleIds }) => [driver, vehicleIds]));
+            for (const [driver, vehicleId] of claims) {
+              if (vehicleId && !choices.get(driver)?.includes(vehicleId)) {
+                const name = drivers.find(({ username }) => username === driver)?.name ?? driver;
+                throw new HttpError(409, `Řidič ${name} má auto právě vybrané v aplikaci. Před odebráním ho musí uvolnit.`);
+              }
+            }
+            const next = vehicles.map((vehicle) => ({
+              ...vehicle, drivers: drivers.filter(({ username }) => choices.get(username).includes(vehicle.id)),
+            }));
+            const now = clock();
+            const { plan, unresolved } = store.planFleetParts(next, claims, now);
+            if (unresolved.length) {
+              const shifts = store.vehicleShifts(now).filter(({ id }) => unresolved.includes(`shift:${id}`));
+              const shift = shifts.find(({ driver }) => !next.some((vehicle) => !vehicle.unavailable &&
+                vehicle.drivers.some(({ username }) => username === driver))) ?? shifts[0];
+              if (shift) {
+                const name = drivers.find(({ username }) => username === shift.driver)?.name ?? shift.driver;
+                const format = new Intl.DateTimeFormat('cs-CZ', {
+                  timeZone: 'Europe/Prague', dateStyle: 'short', timeStyle: 'short',
+                });
+                const legacyActive = shift.startAt <= now && !claims.has(shift.driver) && shift.vehicleId &&
+                  !choices.get(shift.driver)?.includes(shift.vehicleId);
+                const advice = legacyActive
+                  ? 'U již běžící směny není potvrzen aktuální výběr auta; řidič jej musí v aplikaci vybrat a uvolnit.'
+                  : 'Zkontrolujte povolená a provozuschopná auta.';
+                throw new HttpError(409, `Směnu řidiče ${name} (${format.format(new Date(shift.startAt))} – ${format.format(new Date(shift.endAt))}) nelze při tomto nastavení pokrýt společně s ostatními směnami. ${advice}`);
+              }
+              throw new HttpError(409, 'Obsazená auta nelze při tomto nastavení bezpečně naplánovat.');
+            }
+            if (!staff) {
+              store.saveLocalFleetAssignments(assignments, plan);
+            } else {
+              const changes = drivers.map(({ id, username }) => ({
+                id, vehicleIds: choices.get(username),
+                expected: vehicles.filter((vehicle) => vehicle.drivers.some((driver) => driver.username === username))
+                  .map(({ id: vehicleId }) => vehicleId),
+              }));
+              store.beginFleetSync(store.planFleetParts(vehicles, claims, now).unresolved);
+              try {
+                const result = await staff.request('PUT', '/api/dispatch-staff/vehicle-assignments', { assignments: changes });
+                await reconcileFleet();
+                if (!result.ok) {
+                  const data = await result.json();
+                  throw new HttpError(result.status === 409 ? 409 : 502,
+                    typeof data.error === 'string' ? data.error : 'Přiřazení vozidel se nepodařilo uložit.');
+                }
+              } catch (error) {
+                if (store.fleetSyncPending()) {
+                  try { await reconcileFleet(); } catch (recoveryError) {
+                    console.error('Obnovení evidence vozidel selhalo:', recoveryError);
+                  }
+                }
+                throw error;
+              }
+            }
+            return send(res, 200, { saved: true });
+          });
         }
         case 'PUT /api/local-fleet': {
           requireRole(user, 'owner');

@@ -362,6 +362,7 @@ export function openStore(filename) {
   const upsertLocalVehicle = db.prepare(`INSERT INTO local_vehicles (id, name, plate) VALUES (?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, plate = excluded.plate`);
   const clearLocalDrivers = db.prepare('DELETE FROM local_vehicle_drivers WHERE vehicle_id = ?');
+  const clearLocalDriver = db.prepare('DELETE FROM local_vehicle_drivers WHERE driver = ?');
   const insertLocalDriver = db.prepare('INSERT INTO local_vehicle_drivers (vehicle_id, driver) VALUES (?, ?)');
   const deleteLocalVehicle = db.prepare('DELETE FROM local_vehicles WHERE id = ?');
   const savedAvailability = db.prepare('SELECT driver, mode, ranges FROM day_availability WHERE day = ?');
@@ -607,6 +608,13 @@ export function openStore(filename) {
     localVehicles: () => localVehicles.all().map((vehicle) => ({
       ...vehicle, usernames: localDrivers.all(vehicle.id).map(({ driver }) => driver),
     })),
+    saveLocalFleetAssignments: (assignments, plan) => write(() => {
+      for (const { driver } of assignments) clearLocalDriver.run(driver);
+      for (const { driver, vehicleIds } of assignments) {
+        for (const id of vehicleIds) insertLocalDriver.run(id, driver);
+      }
+      applyFleetPlan(plan);
+    }),
     saveLocalVehicle: (id, name, plate, usernames, now) => write(() => {
       const current = localVehicle.get(id);
       const duplicate = localVehiclePlate.get(plate);

@@ -173,12 +173,25 @@
         <nav class="owner-workspace-nav" aria-label="Majitelský dispečink">
           <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="false"><strong>Kalendář směn</strong><small>Směny zaměstnanců podle dne, týdne a měsíce</small></button>
           <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
+          <button type="button" id="owner-assignments-tab" aria-controls="owner-assignments-panel" aria-pressed="false"><strong>Přidělení aut</strong><small>Všichni zaměstnanci a auta najednou</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
             <a href="/sprava-tymu#oblasti"><strong>Oblasti</strong><small>Mapa a hranice</small></a>
           </div>
         </nav>
+        <section id="owner-assignments-panel" class="owner-workspace-card" aria-labelledby="owner-assignments-title" hidden>
+          <h2 id="owner-assignments-title">Přidělení aut zaměstnancům</h2>
+          <p>Zaškrtněte auta, která může každý řidič používat. Všechny změny se ověří a uloží najednou. Auta mimo provoz nepokrývají směny. Aktuálně vybrané auto musí řidič před odebráním uvolnit v aplikaci.</p>
+          <form id="owner-assignments-form" class="day-availability">
+            <div id="owner-assignments-list"></div>
+            <div class="actions">
+              <button type="submit" id="owner-assignments-save" disabled>Ověřit a uložit přiřazení</button>
+              <button type="button" class="secondary" id="owner-assignments-reload">Obnovit přiřazení</button>
+            </div>
+          </form>
+          <p class="message" id="owner-assignments-status" role="status"></p>
+        </section>
         <section id="owner-shifts-panel" class="owner-workspace-card" aria-labelledby="owner-calendar-title" hidden>
           <div class="account">
             <h2 id="owner-calendar-title">Kalendář směn zaměstnanců</h2>
