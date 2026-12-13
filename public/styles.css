@@ -220,10 +220,12 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 #owner-shift-overview .shift-calendar-entries-compact { justify-items: stretch; }
 #owner-shift-overview .shift-calendar-shift-marker { text-align: start; white-space: normal; }
 #owner-shift-overview .shift-calendar-owner-shift-name { display: block; }
+#owner-shift-overview .shift-calendar-pending-name { color: #b4232f; font-weight: 850; }
 #owner-shift-overview .shift-calendar-full-day-star { color: #b4232f; font-size: .75em; font-weight: 900; }
 .shift-calendar-shift-approved { background: #dceaff; color: #194879; }
 .shift-calendar-day-off-marker { background: #fde3e6; color: #84252d; }
 .shift-chip { border-radius: .25rem; padding: .14rem .35rem; background: #d7f0e2; color: #145942; font-size: .82rem; overflow-wrap: anywhere; }
+.shift-calendar-shift-pending { background: #fbe9e9; color: #7a1d23; }
 .shift-off { background: #fde3e6; color: #84252d; }
 .shift-empty { background: #edf2f7; color: #46596f; }
 .shift-calendar-more { font-size: .75rem; color: #46596f; }
@@ -303,6 +305,8 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .owner-shift-card-header > span { color: var(--dispatch-muted); font-weight: 700; }
 .owner-shift-entry-list { display: grid; gap: .45rem; list-style: none; padding: 0 !important; margin: .75rem 0 0 !important; }
 .owner-shift-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; align-items: center; padding: .55rem .65rem; border: 1px solid var(--dispatch-border); border-radius: .5rem; background: #fff; }
+.owner-shift-entry-pending { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
+.owner-shift-entry-pending .owner-shift-entry-vehicle { color: inherit; font-weight: 750; }
 .owner-shift-entry-time { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .owner-shift-entry-vehicle { color: var(--dispatch-muted); font-size: .9rem; }
 .owner-shift-entry button { grid-column: 2; grid-row: 1 / span 2; }

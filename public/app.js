@@ -134,10 +134,13 @@ const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
   input: ownerShiftDay, load: (from, to) => overview('owner', from, to),
   selectedDriver: () => ownerShiftDriverFilter.value,
   compactMonth: true,
-  compactMonthLabel: 'Řidiči ve směně · červená * = celý den',
-  compactShiftMarker: ({ drivers }) => ({
-    lines: drivers,
-    title: `Ve směně: ${drivers.map(({ name, fullDay }) => `${name}${fullDay ? ' (celý den)' : ''}`).join(', ')}`,
+  compactMonthLabel: 'Řidiči ve směně · červená = žádost · * = celý den',
+  compactShiftMarker: ({ drivers, pendingDrivers }) => ({
+    lines: [...drivers, ...pendingDrivers],
+    title: [
+      drivers.length && `Ve směně: ${drivers.map(({ name, fullDay }) => `${name}${fullDay ? ' (celý den)' : ''}`).join(', ')}`,
+      pendingDrivers.length && `Čeká na schválení: ${pendingDrivers.map(({ name }) => name).join(', ')}`,
+    ].filter(Boolean).join('. '),
   }),
   showBookings: () => false,
   showShifts: () => true,
@@ -737,61 +740,48 @@ function renderOwnerShiftDay(calendar) {
   const day = calendar.date;
   const dayStart = pragueInstants(`${day}T00:00`)[0];
   const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
-  const drivers = calendar.drivers
+  const entries = calendar.drivers
     .filter(({ username }) => !selected || username === selected)
-    .map((driver) => ({
-      ...driver,
-      dayShifts: driver.shifts.filter((shift) => shift.startAt < dayEnd && shift.endAt > dayStart)
-        .sort((a, b) => a.startAt.localeCompare(b.startAt)),
-    }))
-    .filter(({ dayShifts }) => dayShifts.length)
-    .sort((a, b) => a.name.localeCompare(b.name, 'cs'));
-  const total = drivers.reduce((count, driver) => count + driver.dayShifts.length, 0);
+    .flatMap((driver) => driver.shifts
+      .filter((shift) => shift.startAt < dayEnd && shift.endAt > dayStart)
+      .map((shift) => ({ ...shift, driver: driver.username, name: driver.name, pending: false })))
+    .concat((calendar.pendingShifts ?? []).filter(({ driver, startAt, endAt }) =>
+      (!selected || driver === selected) && startAt < dayEnd && endAt > dayStart)
+      .map((shift) => ({ ...shift, pending: true })))
+    .sort((a, b) => a.startAt.localeCompare(b.startAt)
+      || a.endAt.localeCompare(b.endAt) || a.name.localeCompare(b.name, 'cs'));
+  const total = entries.length;
+  const employeeCount = new Set(entries.map(({ driver }) => driver)).size;
   const date = ownerDayFormat.format(new Date(`${day}T12:00:00Z`));
-  ownerShiftDayTitle.textContent = `Směny na ${date} · ${countLabel(total, 'směna', 'směny', 'směn')} · ${countLabel(drivers.length, 'zaměstnanec', 'zaměstnanci', 'zaměstnanců')}`;
+  ownerShiftDayTitle.textContent = `Směny na ${date} · ${countLabel(total, 'směna', 'směny', 'směn')} · ${countLabel(employeeCount, 'zaměstnanec', 'zaměstnanci', 'zaměstnanců')}`;
   const root = byId('owner-shift-day-list');
   root.className = 'owner-shift-day-list';
   root.replaceChildren();
   if (!total) {
     const empty = document.createElement('p');
     empty.className = 'owner-shift-empty';
-    empty.textContent = 'Na tento den nejsou naplánované žádné směny.';
+    empty.textContent = 'Na tento den nejsou naplánované ani čekající směny.';
     root.append(empty);
     return;
   }
-  for (const driver of drivers) {
-    const section = document.createElement('section');
-    section.className = 'calendar-driver owner-shift-driver-card';
-    const cardHeader = document.createElement('div');
-    cardHeader.className = 'owner-shift-card-header';
-    const heading = document.createElement('h3');
-    heading.textContent = driver.name;
-    const count = document.createElement('span');
-    count.textContent = countLabel(driver.dayShifts.length, 'směna', 'směny', 'směn');
-    cardHeader.append(heading, count);
-    const list = document.createElement('ul');
-    list.className = 'owner-shift-entry-list';
-    for (const shift of driver.dayShifts) {
-      const vehicle = fleetVehicles.find(({ id }) => id === shift.vehicleId);
-      const vehicleLabel = vehicle ? `${vehicle.name} (${vehicle.plate})${vehicle.unavailable ? ' · mimo provoz' : ''}`
-        : shift.vehicleId ? `Vozidlo ${shift.vehicleId}` : 'Vozidlo neurčeno';
-      const item = document.createElement('li');
-      item.className = 'owner-shift-entry';
-      const time = document.createElement('strong');
-      time.className = 'owner-shift-entry-time';
-      time.textContent = `${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)}`;
-      const vehicleLine = document.createElement('span');
-      vehicleLine.className = 'owner-shift-entry-vehicle';
-      vehicleLine.textContent = vehicleLabel;
-      item.append(time, vehicleLine);
-      if (Date.parse(shift.startAt) > Date.now()) {
-        const edit = calendarAction('Upravit směnu', () => editOwnerShift({ ...shift, driver: driver.username, name: driver.name }));
-        item.append(edit);
-      }
-      list.append(item);
+  for (const shift of entries) {
+    const vehicle = fleetVehicles.find(({ id }) => id === shift.vehicleId);
+    const vehicleLabel = vehicle ? `${vehicle.name} (${vehicle.plate})${vehicle.unavailable ? ' · mimo provoz' : ''}`
+      : shift.vehicleId ? `Vozidlo ${shift.vehicleId}` : 'Vozidlo neurčeno';
+    const item = document.createElement('div');
+    item.className = `owner-shift-entry${shift.pending ? ' owner-shift-entry-pending' : ''}`;
+    const time = document.createElement('strong');
+    time.className = 'owner-shift-entry-time';
+    time.textContent = `${shift.name} · ${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)}`;
+    const vehicleLine = document.createElement('span');
+    vehicleLine.className = 'owner-shift-entry-vehicle';
+    vehicleLine.textContent = shift.pending ? 'Žádost čeká na schválení' : vehicleLabel;
+    item.append(time, vehicleLine);
+    if (!shift.pending && Date.parse(shift.startAt) > Date.now()) {
+      const edit = calendarAction('Upravit směnu', () => editOwnerShift(shift));
+      item.append(edit);
     }
-    section.append(cardHeader, list);
-    root.append(section);
+    root.append(item);
   }
 }
 

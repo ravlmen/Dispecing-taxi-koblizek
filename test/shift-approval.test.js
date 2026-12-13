@@ -153,6 +153,14 @@ test('drivers can send multiple free intervals on several days in one approval r
   assert.deepEqual(await (await request('shifts', 'GET', undefined, driver1)).json(), []);
   const pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
   assert.equal(pending.length, 1);
+  const overview = await (await request('owner-calendar-overview?from=2027-01-05&to=2027-01-08', 'GET', undefined, owner)).json();
+  assert.deepEqual(overview.pendingShifts.map(({ requestId, driver, name, startAt, endAt }) =>
+    ({ requestId, driver, name, startAt, endAt })), batch.payload.shifts.map(({ startAt, endAt }) => ({
+    requestId: batch.id, driver: 'driver1', name: 'Driver 1', startAt, endAt,
+  })));
+  const ownerDay = await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json();
+  assert.deepEqual(ownerDay.pendingShifts.map(({ startAt, endAt }) => ({ startAt, endAt })),
+    batch.payload.shifts.slice(0, 2).map(({ startAt, endAt }) => ({ startAt, endAt })));
   const firstDay = await (await request('driver-calendar?date=2027-01-05', 'GET', undefined, driver1)).json();
   assert.equal(firstDay.requests.length, 1);
   const emptyDay = await (await request('driver-calendar?date=2027-01-06', 'GET', undefined, driver1)).json();
@@ -161,6 +169,7 @@ test('drivers can send multiple free intervals on several days in one approval r
   const approved = await (await request('shifts', 'GET', undefined, driver1)).json();
   assert.deepEqual(approved.map(({ startAt, endAt }) => ({ startAt, endAt })), batch.payload.shifts);
   assert.equal((await (await request('owner-shift-requests', 'GET', undefined, owner)).json()).length, 0);
+  assert.deepEqual((await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json()).pendingShifts, []);
 });
 
 test('a stale free interval rejects a multi-day request without creating a partial request', async (t) => {

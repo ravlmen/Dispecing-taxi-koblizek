@@ -285,6 +285,23 @@ function vehicleSchedules(vehicles, shifts, username, names, claims, start, end,
   });
 }
 
+function pendingShiftEntries(requests, names, start, end) {
+  return requests
+    .filter((request) => request.status === 'pending' && request.kind === 'add')
+    .flatMap((request) => {
+      const intervals = Array.isArray(request.payload.shifts) ? request.payload.shifts : [request];
+      return intervals
+        .filter(({ startAt, endAt }) => startAt < end && endAt > start)
+        .map(({ startAt, endAt }) => ({
+          requestId: request.id,
+          driver: request.driver,
+          name: names.get(request.driver) ?? request.driver,
+          startAt,
+          endAt,
+        }));
+    });
+}
+
 export function createApp(filename, accounts, publicUrl = null, {
   duration = 60, aliases = [], integrationKey = '', clock = () => new Date().toISOString(), staff = null, smsSender = null,
 } = {}) {
@@ -1135,16 +1152,20 @@ export function createApp(filename, accounts, publicUrl = null, {
           const owner = path === '/api/owner-calendar-overview';
           requireRole(user, owner ? 'owner' : 'driver');
           const { from, to } = periodBounds(query);
-          const overview = store.calendarOverview(from, to, dayBounds(from).start, dayBounds(to).start,
-            owner ? null : user.username);
-          if (owner) overview.bookings = store.calendarBookings(dayBounds(from).start, dayBounds(to).start);
+          const periodStart = dayBounds(from).start;
+          const periodEnd = dayBounds(to).start;
+          const overview = store.calendarOverview(from, to, periodStart, periodEnd, owner ? null : user.username);
+          if (owner) overview.bookings = store.calendarBookings(periodStart, periodEnd);
           const drivers = owner ? await activeDrivers() : [{ username: user.username, name: user.name }];
           const names = new Map(drivers.map(({ username, name }) => [username, name]));
           for (const { driver } of [...overview.shifts, ...overview.daysOff, ...(overview.bookings ?? [])]) {
             if (driver && !names.has(driver)) names.set(driver, driver);
           }
+          const pendingShifts = owner
+            ? pendingShiftEntries(store.shiftRequests(null, clock()), names, periodStart, periodEnd) : undefined;
           return send(res, 200, {
             ...overview, drivers: [...names].map(([username, name]) => ({ username, name })),
+            ...(owner ? { pendingShifts } : {}),
           });
         }
         case 'GET /api/owner-calendar': {
@@ -1163,11 +1184,13 @@ export function createApp(filename, accounts, publicUrl = null, {
             if (booking.driver) getDriver(booking.driver).bookings.push(booking);
             else unassigned.push(booking);
           }
+          const names = new Map([...drivers.values()].map(({ username, name }) => [username, name]));
           return send(res, 200, {
             date: day,
             drivers: [...drivers.values()].map((driver) => ({
               ...driver, free: freeIntervals(driver.shifts, driver.bookings.filter(({ source }) => source !== 'app-demo'), start, end),
             })),
+            pendingShifts: pendingShiftEntries(store.shiftRequests(null, clock()), names, start, end),
             unassigned,
           });
         }
