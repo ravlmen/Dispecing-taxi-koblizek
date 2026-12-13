@@ -247,14 +247,22 @@ export function createShiftCalendar(root, {
         for (const vehicle of vehicles) {
           const item = element('li', '', 'driver-fleet-vehicle');
           const heading = element('strong', `${vehicle.name} · ${vehicle.plate}`);
-          item.append(heading);
+          let detailsContent = item;
           if (!vehicle.permitted) {
+            const details = element('details', '', 'driver-fleet-unassigned');
+            const summary = element('summary', '', 'driver-fleet-unassigned-summary');
+            summary.append(heading, element('span', 'Nepřidělené auto', 'driver-fleet-notice'));
+            detailsContent = element('div', '', 'driver-fleet-unassigned-content');
+            details.append(summary, detailsContent);
+            item.append(details);
             const ownShift = vehicle.shifts.some(({ own }) => own);
             const notice = ownShift ? 'Tato směna je na autě, které nyní nemáte povolené.'
               : 'Kolegovo auto · není vám přidělené.';
-            item.append(element('span', notice, 'driver-fleet-notice'));
+            detailsContent.append(element('span', notice, 'driver-fleet-notice'));
+          } else {
+            item.append(heading);
           }
-          if (vehicle.unavailable) item.append(element('span', 'Mimo provoz', 'driver-fleet-entry capacity-unavailable'));
+          if (vehicle.unavailable) detailsContent.append(element('span', 'Mimo provoz', 'driver-fleet-entry capacity-unavailable'));
           const times = [
             ...vehicle.shifts.map((shift) => ({ ...shift, kind: shift.own ? 'own' : 'other' })),
             ...vehicle.free.map((interval) => ({ ...interval, kind: 'free' })),
@@ -270,13 +278,13 @@ export function createShiftCalendar(root, {
                 choose(day);
                 onSelectFree(day, { vehicleId: vehicle.id, startAt: entry.startAt, endAt: entry.endAt });
               });
-              item.append(control);
+              detailsContent.append(control);
             } else {
-              item.append(element('span', text, `driver-fleet-entry capacity-${entry.kind}`));
+              detailsContent.append(element('span', text, `driver-fleet-entry capacity-${entry.kind}`));
             }
           }
           if (!times.length && !vehicle.unavailable) {
-            item.append(element('span', day < today ? 'Minulý den' : 'Žádný volný čas', 'driver-fleet-notice'));
+            detailsContent.append(element('span', day < today ? 'Minulý den' : 'Žádný volný čas', 'driver-fleet-notice'));
           }
           list.append(item);
         }
