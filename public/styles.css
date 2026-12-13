@@ -57,14 +57,16 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 .day-availability fieldset button { justify-self: start; }
 .availability-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .5rem; }
 .quick-shift-row > strong { flex: 1 0 100%; }
-#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog {
+#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog, #edit-booking-dialog {
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
 }
-#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop, #edit-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
 #day-booking-dialog { overflow-wrap: anywhere; }
-#day-booking-title { margin-top: 0; }
-#day-booking-dialog form { margin-top: .75rem; }
+#day-booking-title, #edit-booking-title { margin-top: 0; }
+#day-booking-dialog form, #edit-booking-dialog form { margin-top: .75rem; }
+#edit-booking-dialog fieldset { grid-column: 1 / -1; }
+#edit-booking-terms-note, #edit-booking-status { grid-column: 1 / -1; margin: 0; }
 #day-booking-details > .booking-source { display: inline-flex; margin-bottom: .65rem; }
 .day-booking-info { display: grid; gap: .35rem; margin: 0; }
 .day-booking-info-row {

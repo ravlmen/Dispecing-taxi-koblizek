@@ -235,6 +235,33 @@ export function openStore(filename) {
       AND ${noOverlap(':driver', 'COALESCE(:start, target.busy_from, target.pickup_at)', 'COALESCE(:end, target.end_at)', 'target.source')}
     RETURNING id, driver
   `);
+  const editBookingContacts = db.prepare(`
+    UPDATE bookings SET customer = :customer, phone = :phone
+    WHERE id = :id AND cancelled_at IS NULL AND delivered_at IS NULL
+      AND COALESCE(busy_from, pickup_at) > :now AND (:role = 'owner' OR driver = :username)
+    RETURNING id
+  `);
+  const editPhoneBooking = db.prepare(`
+    UPDATE bookings AS target SET customer = :customer, phone = :phone, pickup = :pickup,
+      destination = :destination, pickup_at = :pickupAt, busy_from = :busyFrom, end_at = :endAt,
+      dropoff_at = NULL, base_id = NULL, base_plans = NULL, note = :note,
+      pickup_coordinates = CASE WHEN target.pickup <> :pickup THEN NULL ELSE target.pickup_coordinates END,
+      destination_coordinates = CASE WHEN target.destination <> :destination THEN NULL ELSE target.destination_coordinates END
+    WHERE target.id = :id AND target.source = 'phone' AND target.cancelled_at IS NULL
+      AND target.delivered_at IS NULL AND target.busy_from > :now
+      AND (:role = 'owner' OR target.driver = :username)
+      AND EXISTS (
+        SELECT 1 FROM shifts AS s WHERE s.driver = target.driver
+          AND s.start_at <= :busyFrom AND s.end_at >= :endAt
+          AND NOT EXISTS (SELECT 1 FROM unavailable_vehicles AS v WHERE v.vehicle_id = s.vehicle_id)
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM bookings AS b WHERE b.id <> target.id AND b.driver = target.driver
+          AND b.cancelled_at IS NULL AND (b.source <> 'app-demo' OR target.source = 'app-demo')
+          AND COALESCE(b.busy_from, b.pickup_at) < :endAt AND b.end_at > :busyFrom
+      )
+    RETURNING id
+  `);
   const driverBookings = db.prepare(`${bookingProjection} WHERE driver = ? AND cancelled_at IS NULL AND COALESCE(busy_from, pickup_at) < ? AND end_at > ? ORDER BY pickup_at, id`);
   const paymentColumns = `payment, app_payload AS payload, busy_from AS busyFrom, end_at AS endAt,
     cancelled_at AS cancelledAt, cancelled_by_owner AS cancelledByOwner, driver_confirmed_at AS driverConfirmedAt`;
@@ -570,6 +597,19 @@ export function openStore(filename) {
       const booking = moveBooking.get({ id, driver, expectedDriver, now,
         start: plan?.start ?? null, end: plan?.end ?? null, dropoff: plan?.dropoff ?? null, base: plan?.baseId ?? null });
       return booking ? { booking } : { status: 'unavailable' };
+    }),
+    editBooking: (id, data, user, clock) => write(() => {
+      const current = bookingById.get(id);
+      if (!current) return { status: 'missing' };
+      if (user.role === 'driver' && current.driver !== user.username) return { status: 'forbidden' };
+      const now = clock();
+      if (current.cancelledAt || current.deliveredAt || current.busyFrom <= now) return { status: 'closed' };
+      const values = { id, ...data, now, role: user.role, username: user.username };
+      const updated = current.source === 'phone'
+        ? editPhoneBooking.get(values)
+        : editBookingContacts.get(values);
+      if (!updated) return { status: current.source === 'phone' ? 'unavailable' : 'closed' };
+      return { booking: bookingWithCoordinates(bookingById.get(id)) };
     }),
     driverBookings: (username, start, end) => driverBookings.all(username, end, start).map(bookingWithCoordinates),
     calendarBookings: (start, end) => calendarBookings.all(end, start, start).map(bookingWithCoordinates),

@@ -1604,6 +1604,88 @@ test('only the owner can move a reservation before departure without changing it
   assert.deepEqual((await due('driver2')).map(({ requestId }) => requestId), ['move-demo']);
 });
 
+test('drivers and the owner can edit future phone reservations without exceeding driver capacity', async (t) => {
+  const { request, login, schedule } = await listen(t, ':memory:', null, { integrationKey: 'test-secret' });
+  const [owner, driver, other] = await Promise.all(['owner', 'driver1', 'driver2'].map(login));
+  const [pickupAt] = pragueInstants(`${tomorrow()}T14:36`);
+  const startAt = addMinutes(pickupAt, -10);
+  const endAt = addMinutes(pickupAt, 20);
+  assert.equal((await schedule({
+    method: 'POST', cookie: driver,
+    body: { startAt: addMinutes(pickupAt, -30), endAt: addMinutes(pickupAt, 180) },
+  })).status, 201);
+  const created = await request('/api/phone-bookings', {
+    method: 'POST', cookie: driver,
+    body: {
+      ...booking(pickupAt), startAt, endAt, customer: 'Jan Novák',
+      phone: '+420777111222', pickup: 'Třebechovice', destination: 'Hradec Králové', note: 'Taxametr',
+    },
+  });
+  assert.equal(created.status, 201);
+  const { id } = await created.json();
+  const edit = (cookie, body) => request('/api/booking-details', {
+    method: 'PUT', cookie, body: { id, ...body },
+  });
+  const changedAt = addMinutes(pickupAt, 40);
+  const changedStart = addMinutes(pickupAt, 30);
+  const changedEnd = addMinutes(pickupAt, 60);
+  const driverUpdate = {
+    customer: 'Jana Nováková', phone: '+420777333444', pickup: 'Pohoří u Dobrušky',
+    destination: 'Náchod', pickupAt: changedAt, startAt: changedStart, endAt: changedEnd, note: 'Upraveno',
+  };
+  assert.equal((await edit(other, driverUpdate)).status, 403);
+  const driverResponse = await edit(driver, driverUpdate);
+  assert.equal(driverResponse.status, 200);
+  const driverBooking = await driverResponse.json();
+  assert.equal(driverBooking.customer, driverUpdate.customer);
+  assert.equal(driverBooking.pickupAt, changedAt);
+  assert.equal(driverBooking.busyFrom, changedStart);
+  assert.equal(driverBooking.endAt, changedEnd);
+  assert.equal(driverBooking.dropoffAt, null);
+  assert.equal(driverBooking.note, 'Upraveno');
+
+  const blockedStart = addMinutes(pickupAt, 90);
+  const blockedEnd = addMinutes(pickupAt, 120);
+  assert.equal((await request('/api/phone-bookings', {
+    method: 'POST', cookie: driver,
+    body: { ...booking(addMinutes(pickupAt, 100)), startAt: blockedStart, endAt: blockedEnd },
+  })).status, 201);
+  const conflict = await edit(owner, {
+    ...driverUpdate, startAt: addMinutes(pickupAt, 80),
+    pickupAt: addMinutes(pickupAt, 95), endAt: addMinutes(pickupAt, 105),
+  });
+  assert.equal(conflict.status, 409);
+
+  const ownerUpdate = { ...driverUpdate, customer: 'Upravil majitel' };
+  const ownerResponse = await edit(owner, ownerUpdate);
+  assert.equal(ownerResponse.status, 200);
+  assert.equal((await ownerResponse.json()).customer, 'Upravil majitel');
+
+  const appPickup = addMinutes(pickupAt, 150);
+  const integrated = await request('/api/integration/bookings', {
+    method: 'POST', authorization: 'Bearer test-secret',
+    body: {
+      ...booking(appPickup), phone: '999000000001', requestId: 'edit-demo',
+      priceCzk: 420, approachMinutes: 10, rideMinutes: 20, returnMinutes: 5, drivers: ['driver1'],
+      appRide: { email: null, distanceMeters: 1000, pickupCoordinates: [15, 50], destinationCoordinates: [16, 50] },
+    },
+  });
+  assert.equal(integrated.status, 201);
+  const appId = (await integrated.json()).id;
+  const appUpdate = (body) => request('/api/booking-details', {
+    method: 'PUT', cookie: owner, body: { id: appId, ...body },
+  });
+  assert.equal((await appUpdate({ customer: 'Změněné jméno', phone: '+420777333444' })).status, 200);
+  const appBooking = (await request('/api/bookings', { cookie: owner }).then((response) => response.json()))
+    .find(({ id: bookingId }) => bookingId === appId);
+  assert.equal(appBooking.customer, 'Změněné jméno');
+  assert.equal(appBooking.priceCzk, 420);
+  assert.equal(appBooking.pickupAt, appPickup);
+  assert.equal((await appUpdate({
+    customer: 'Změněné jméno', phone: '+420777333444', pickup: 'Nová adresa',
+  })).status, 400);
+});
+
 test('integrated reservations block the driver from departure through return to base', async (t) => {
   const integrationKey = 'test-secret';
   let now = new Date().toISOString();

@@ -535,7 +535,7 @@ export function createApp(filename, accounts, publicUrl = null, {
       if (store.fleetSyncPending() && [
         'POST /api/integration/availability', 'POST /api/integration/bookings',
         'POST /api/integration/web-bookings', 'POST /api/bookings', 'POST /api/phone-bookings',
-        'PUT /api/booking-driver',
+        'PUT /api/booking-driver', 'PUT /api/booking-details',
       ].includes(route)) await withFleetLock(async () => {});
       if (user && !path.startsWith('/api/integration/')) store.expireHolds(clock());
       if (staff?.matches(req.method, path)) {
@@ -979,6 +979,48 @@ export function createApp(filename, accounts, publicUrl = null, {
           const { warning } = status === 'cancelled' && smsSender
             ? await reservationSms.notifyBookingChange(before, null) : { warning: null };
           return send(res, 200, { cancelled: true, ...(warning && { smsWarning: warning }) });
+        }
+        case 'PUT /api/booking-details': {
+          if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
+          const body = await readJson(req);
+          if (!Number.isSafeInteger(body.id) || body.id < 1) throw new HttpError(400, 'Vyberte platnou rezervaci.');
+          const before = store.booking(body.id);
+          if (!before) throw new HttpError(404, 'Rezervace nebyla nalezena.');
+          if (user.role === 'driver' && before.driver !== user.username) {
+            throw new HttpError(403, 'Můžete upravit jen vlastní přidělenou rezervaci.');
+          }
+          const customer = text(body.customer, 'Jméno', 100);
+          const phone = text(body.phone, 'Telefon', 25);
+          if (!/^\+?[\d ()-]+$/.test(phone) || !/^\d{7,15}$/.test(phone.replace(/\D/g, ''))) {
+            throw new HttpError(400, 'Zadejte platné telefonní číslo (7 až 15 číslic).');
+          }
+          let data = { customer, phone };
+          if (before.source === 'phone') {
+            const pickupAt = timestamp(body.pickupAt, 'Vyzvednutí');
+            const busyFrom = timestamp(body.startAt, 'Začátek obsazení');
+            const endAt = timestamp(body.endAt, 'Konec obsazení');
+            const now = new Date().toISOString();
+            if (busyFrom <= now || busyFrom > pickupAt || pickupAt >= endAt) {
+              throw new HttpError(400, 'Začátek musí být v budoucnosti a nejpozději při vyzvednutí. Konec musí být po vyzvednutí.');
+            }
+            data = {
+              ...data, pickup: text(body.pickup, 'Místo vyzvednutí', 200),
+              destination: text(body.destination, 'Cíl', 200), pickupAt, busyFrom, endAt,
+              note: body.note === '' ? '' : text(body.note, 'Poznámka', 400),
+            };
+          } else if (['pickup', 'destination', 'pickupAt', 'startAt', 'endAt', 'note'].some((key) => body[key] !== undefined)) {
+            throw new HttpError(400, 'U této rezervace lze upravit jen jméno a telefon.');
+          }
+          const result = store.editBooking(body.id, data, user, clock);
+          if (result.booking) return send(res, 200, result.booking);
+          const errors = {
+            missing: [404, 'Rezervace nebyla nalezena.'],
+            forbidden: [403, 'Můžete upravit jen vlastní přidělenou rezervaci.'],
+            closed: [409, 'Upravit lze jen aktivní rezervaci před začátkem obsazení.'],
+            unavailable: [409, 'Upravená rezervace se nevejde do směny řidiče nebo koliduje s jinou rezervací.'],
+          };
+          const [status, error] = errors[result.status];
+          throw new HttpError(status, error);
         }
         case 'POST /api/booking-delivered': {
           if (!user) throw new HttpError(401, 'Nejprve se přihlaste.');

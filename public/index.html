@@ -389,6 +389,28 @@
       <div id="day-booking-details"></div>
       <form method="dialog"><button class="secondary" autofocus>Zavřít</button></form>
     </dialog>
+    <dialog id="edit-booking-dialog" aria-labelledby="edit-booking-title">
+      <h3 id="edit-booking-title">Upravit rezervaci</h3>
+      <form id="edit-booking-form">
+        <label>Jméno zákazníka <input name="customer" maxlength="100" required></label>
+        <label>Telefon <input name="phone" type="tel" maxlength="25" required></label>
+        <fieldset id="edit-booking-phone-fields" class="day-availability" disabled hidden>
+          <legend>Telefonická rezervace</legend>
+          <label>Místo vyzvednutí <input name="pickup" maxlength="200" required></label>
+          <label>Cíl jízdy <input name="destination" maxlength="200" required></label>
+          <label>Začátek obsazení řidiče <input name="startAt" type="datetime-local" required></label>
+          <label>Čas vyzvednutí <input name="pickupAt" type="datetime-local" required></label>
+          <label>Konec obsazení řidiče <input name="endAt" type="datetime-local" required></label>
+          <label>Poznámka <input name="note" maxlength="400"></label>
+        </fieldset>
+        <p id="edit-booking-terms-note">U této rezervace lze změnit jen jméno a telefon. Trasa, čas, cena a platba zůstávají beze změny.</p>
+        <p class="message" id="edit-booking-status" role="status"></p>
+        <div class="actions">
+          <button type="submit">Uložit změny</button>
+          <button type="button" class="secondary" id="edit-booking-cancel">Zrušit</button>
+        </div>
+      </form>
+    </dialog>
   </main>
 </body>
 </html>

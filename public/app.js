@@ -547,15 +547,22 @@ function openDayBooking({ booking, driver }, day, owner, carry) {
   }
   if (carry) addLine('Časový přesah', carry);
   details.append(bookingDeliveryControls(booking, owner));
+  const edit = editBookingButton(booking);
   if (owner) {
     const actions = document.createElement('div');
     actions.className = 'day-booking-actions';
-    for (const action of [moveBookingButton(booking), cancelBookingButton(booking)]) {
+    for (const action of [edit, moveBookingButton(booking), cancelBookingButton(booking)]) {
       if (!action) continue;
       action.addEventListener('click', () => dayBookingDialog.close(), { capture: true });
       actions.append(action);
     }
     if (actions.childElementCount) details.append(actions);
+  } else if (edit) {
+    edit.addEventListener('click', () => dayBookingDialog.close(), { capture: true });
+    const actions = document.createElement('div');
+    actions.className = 'day-booking-actions';
+    actions.append(edit);
+    details.append(actions);
   }
   dayBookingDialog.showModal();
 }
@@ -1978,11 +1985,13 @@ async function loadBookings() {
         cell.append(value instanceof HTMLElement ? value : String(value));
       }
       const action = row.insertCell();
+      const edit = editBookingButton(booking);
       const move = moveBookingButton(booking);
       const cancel = cancelBookingButton(booking);
+      if (edit) action.append(edit);
       if (move) action.append(move);
       if (cancel) action.append(cancel);
-      if (!move && !cancel) action.textContent = booking.cancelledByOwner ? 'Zrušeno dispečinkem' : '—';
+      if (!edit && !move && !cancel) action.textContent = booking.cancelledByOwner ? 'Zrušeno dispečinkem' : '—';
       return row;
     }));
     message('owner-status', bookings.length ? `Počet rezervací: ${bookings.length}` : 'Zatím nejsou žádné rezervace.');
@@ -2030,6 +2039,82 @@ const moveBookingClose = byId('move-booking-close');
 let moveTarget = null;
 let movePending = false;
 
+const editBookingDialog = byId('edit-booking-dialog');
+const editBookingForm = byId('edit-booking-form');
+const editBookingPhoneFields = byId('edit-booking-phone-fields');
+let editBookingTarget = null;
+
+function editBookingButton(booking) {
+  if (booking.cancelledAt || booking.deliveredAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary move-booking-action';
+  button.textContent = 'Upravit';
+  button.setAttribute('aria-label', `Upravit rezervaci č. ${booking.id}`);
+  button.addEventListener('click', () => openEditBooking(booking));
+  return button;
+}
+
+function openEditBooking(booking) {
+  editBookingTarget = booking;
+  editBookingForm.reset();
+  editBookingForm.elements.namedItem('customer').value = booking.customer;
+  editBookingForm.elements.namedItem('phone').value = booking.phone;
+  const phoneBooking = booking.source === 'phone';
+  editBookingPhoneFields.hidden = !phoneBooking;
+  editBookingPhoneFields.disabled = !phoneBooking;
+  byId('edit-booking-terms-note').hidden = phoneBooking;
+  if (phoneBooking) {
+    editBookingForm.elements.namedItem('pickup').value = booking.pickup;
+    editBookingForm.elements.namedItem('destination').value = booking.destination;
+    editBookingForm.elements.namedItem('startAt').value = localMinute(booking.busyFrom);
+    editBookingForm.elements.namedItem('pickupAt').value = localMinute(booking.pickupAt);
+    editBookingForm.elements.namedItem('endAt').value = localMinute(booking.endAt);
+    editBookingForm.elements.namedItem('note').value = booking.note ?? '';
+  }
+  message('edit-booking-status');
+  editBookingDialog.showModal();
+  editBookingForm.elements.namedItem('customer').focus();
+}
+
+bindForm('edit-booking-form', async (form) => {
+  const version = accountVersion;
+  const target = editBookingTarget;
+  if (!target) return;
+  message('edit-booking-status');
+  try {
+    const phoneBooking = target.source === 'phone';
+    const data = formValues(form, phoneBooking ? ['startAt', 'pickupAt', 'endAt'] : []);
+    const body = { id: target.id, customer: data.customer, phone: data.phone };
+    if (phoneBooking) {
+      if (data.startAt > data.pickupAt || data.pickupAt >= data.endAt) {
+        throw new Error('Začátek obsazení musí být nejpozději při vyzvednutí a konec až po vyzvednutí.');
+      }
+      Object.assign(body, {
+        pickup: data.pickup, destination: data.destination, startAt: data.startAt,
+        pickupAt: data.pickupAt, endAt: data.endAt, note: data.note,
+      });
+    }
+    await api('booking-details', 'PUT', body);
+    if (version !== accountVersion) return;
+    editBookingDialog.close();
+    editBookingTarget = null;
+    await (user.role === 'owner'
+      ? Promise.all([loadOwnerBookingsCalendar(), loadBookings()])
+      : refreshCalendar());
+    if (version === accountVersion) {
+      message('account-status', phoneBooking
+        ? 'Rezervace byla upravena. Případná cena zůstává beze změny.'
+        : 'Jméno a telefon zákazníka byly upraveny; čas, trasa, cena a platba zůstaly beze změny.');
+    }
+  } catch (error) {
+    if (version === accountVersion) message('edit-booking-status', error.message, true);
+  }
+});
+
+byId('edit-booking-cancel').addEventListener('click', () => editBookingDialog.close());
+editBookingDialog.addEventListener('close', () => { editBookingTarget = null; });
+
 function moveBookingButton(booking) {
   if (booking.cancelledAt || !booking.endAt || Date.parse(booking.busyFrom) <= Date.now()) return null;
   const button = document.createElement('button');
@@ -2043,7 +2128,7 @@ function moveBookingButton(booking) {
 
 function ownerBookingItem(booking) {
   const item = bookingItem(booking);
-  for (const action of [moveBookingButton(booking), cancelBookingButton(booking)]) {
+  for (const action of [editBookingButton(booking), moveBookingButton(booking), cancelBookingButton(booking)]) {
     if (action) item.append(action);
   }
   return item;
