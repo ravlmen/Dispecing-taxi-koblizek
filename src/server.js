@@ -430,6 +430,8 @@ export function createApp(filename, accounts, publicUrl = null, {
       'vehicle-unavailable': 'Vyberte provozuschopné vozidlo.',
       'vehicle-conflict': 'Auto je obsazené nebo má jiná směna dosud neurčené vozidlo.',
       changed: 'Původní směny se mezitím změnily. Je nutné odeslat novou žádost.',
+      'item-changed': 'Žádost mezitím změnil jiný uživatel. Obnovte přehled.',
+      invalid: 'Konec směny musí být později než její začátek.',
       expired: 'Začátek směny již uplynul nebo skončil požadovaný den.',
       booked: 'Směnu nelze zrušit kvůli přidělené rezervaci.',
     };
@@ -1439,6 +1441,44 @@ export function createApp(filename, accounts, publicUrl = null, {
             const result = store.decideShiftRequest(body.id, body.approved, body.vehicleId, clock(), vehicles, claims);
             if (result === false) throw new HttpError(409, 'Změna by nepokryla přidělenou rezervaci.');
             if (!['approved', 'rejected'].includes(result.status)) shiftProblem(result.status);
+            return send(res, 200, result);
+          });
+        }
+        case 'POST /api/owner-shift-requests/item': {
+          requireRole(user, 'owner');
+          const body = await readJson(req);
+          if (!Number.isSafeInteger(body.id) || body.id < 1 || !Number.isSafeInteger(body.index) || body.index < 0
+              || !['approve', 'reject', 'edit'].includes(body.action)) {
+            throw new HttpError(400, 'Vyberte směnu a rozhodnutí.');
+          }
+          const expected = {
+            startAt: timestamp(body.expectedStartAt, 'Začátek původní směny'),
+            endAt: timestamp(body.expectedEndAt, 'Konec původní směny'),
+          };
+          let replacement = null;
+          if (body.action === 'edit') {
+            replacement = {
+              startAt: timestamp(body.startAt, 'Začátek směny'),
+              endAt: timestamp(body.endAt, 'Konec směny'),
+            };
+            if (replacement.endAt <= replacement.startAt) throw new HttpError(400, 'Konec směny musí být později než její začátek.');
+          }
+          return await withFleetLock(async () => {
+            const request = store.shiftRequest(body.id);
+            if (!request || request.status !== 'pending') shiftProblem('missing');
+            if (request.kind !== 'add') throw new HttpError(400, 'Jednotlivě lze rozhodnout pouze o nové směně.');
+            let vehicles = [];
+            let claims = new Map();
+            if (body.action === 'approve') {
+              if (!(await activeDrivers()).some(({ username }) => username === request.driver)) {
+                throw new HttpError(409, 'Zaměstnanec již není aktivní.');
+              }
+              [vehicles, claims] = await Promise.all([fleet(), fleetClaims()]);
+            }
+            const result = store.decideShiftRequestItem(
+              body.id, body.index, body.action, expected, replacement, clock(), vehicles, claims,
+            );
+            if (!['approved', 'rejected', 'edited'].includes(result.status)) shiftProblem(result.status);
             return send(res, 200, result);
           });
         }

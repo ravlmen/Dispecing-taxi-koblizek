@@ -221,8 +221,8 @@
           </div>
           <p>V měsíci vidíte jména řidičů ve směně a červeně čekající žádosti o nové směny. Kliknutím na den zobrazíte schválené směny i žádosti chronologicky podle začátku; nové žádosti jsou zvýrazněné červeně.</p>
           <section class="owner-workspace-card" aria-labelledby="shift-requests-title">
-            <h3 id="shift-requests-title">Žádosti o směny</h3>
-            <p>Žádosti neblokují auto ani neotevírají termíny. Při schválení se dostupnost auta a rezervace zkontrolují znovu.</p>
+            <h3 id="shift-requests-title" tabindex="-1">Žádosti o směny</h3>
+            <p>Každý úsek nové žádosti lze samostatně upravit, schválit nebo zamítnout. Žádosti neblokují auto ani neotevírají termíny; při schválení se dostupnost auta a rezervace zkontrolují znovu.</p>
             <div id="owner-shift-requests"></div>
             <p class="message" id="owner-shift-requests-status" role="status"></p>
           </section>
@@ -407,5 +407,24 @@
       </form>
     </dialog>
   </main>
+  <dialog id="owner-pending-shifts-dialog" class="owner-pending-shifts-dialog"
+    aria-labelledby="owner-pending-shifts-title" aria-describedby="owner-pending-shifts-description">
+    <div class="owner-pending-shifts-content">
+      <div class="account">
+        <div>
+          <p class="dispatch-eyebrow">Vyžaduje vaši pozornost</p>
+          <h2 id="owner-pending-shifts-title">Čekající žádosti o směnu</h2>
+        </div>
+        <button type="button" class="secondary" id="owner-pending-shifts-close" autofocus>Zavřít</button>
+      </div>
+      <p id="owner-pending-shifts-description">Nové žádosti se zobrazí zde i během používání jiné části dispečinku.</p>
+      <p id="owner-pending-shifts-count" class="owner-pending-shifts-count"></p>
+      <ul id="owner-pending-shifts-list" class="owner-pending-shifts-list"></ul>
+      <div class="actions">
+        <button type="button" id="owner-pending-shifts-open">Zobrazit a vyřídit žádosti</button>
+        <button type="button" class="secondary" id="owner-pending-shifts-dismiss">Teď ne</button>
+      </div>
+    </div>
+  </dialog>
 </body>
 </html>

@@ -172,6 +172,107 @@ test('drivers can send multiple free intervals on several days in one approval r
   assert.deepEqual((await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json()).pendingShifts, []);
 });
 
+test('owner can edit, approve and reject shifts individually in a grouped request', async (t) => {
+  const { request, owner, driver1 } = await setup(t);
+  const response = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: '2027-01-05T09:00:00.000Z', endAt: '2027-01-05T12:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-05T14:00:00.000Z', endAt: '2027-01-05T17:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-07T09:00:00.000Z', endAt: '2027-01-07T12:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  assert.equal(response.status, 201);
+  const batch = await response.json();
+  const decideItem = (index, action, shift, replacement = {}) => request('owner-shift-requests/item', 'POST', {
+    id: batch.id, index, action, expectedStartAt: shift.startAt, expectedEndAt: shift.endAt, ...replacement,
+  }, owner);
+
+  const overlap = await decideItem(1, 'edit', batch.payload.shifts[1], {
+    startAt: '2027-01-05T10:00:00.000Z', endAt: '2027-01-05T11:00:00.000Z',
+  });
+  assert.equal(overlap.status, 409);
+
+  const changedShift = {
+    startAt: '2027-01-05T17:00:00.000Z',
+    endAt: '2027-01-05T20:00:00.000Z',
+  };
+  const edited = await decideItem(1, 'edit', batch.payload.shifts[1], changedShift);
+  assert.equal(edited.status, 200);
+  assert.deepEqual(await edited.json(), { status: 'edited', remaining: 3 });
+
+  const approved = await decideItem(0, 'approve', batch.payload.shifts[0]);
+  assert.equal(approved.status, 200);
+  assert.deepEqual(await approved.json(), { status: 'approved', remaining: 2 });
+  let pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].payload.shifts, [
+    { ...batch.payload.shifts[1], ...changedShift },
+    batch.payload.shifts[2],
+  ]);
+  assert.deepEqual((await (await request('shifts', 'GET', undefined, driver1)).json())
+    .map(({ startAt, endAt }) => ({ startAt, endAt })), [batch.payload.shifts[0]]);
+
+  const rejected = await decideItem(0, 'reject', { ...batch.payload.shifts[1], ...changedShift });
+  assert.equal(rejected.status, 200);
+  assert.deepEqual(await rejected.json(), { status: 'rejected', remaining: 1 });
+  const stale = await decideItem(0, 'approve', { ...batch.payload.shifts[1], ...changedShift });
+  assert.equal(stale.status, 409);
+
+  const finalShift = batch.payload.shifts[2];
+  const approvedLast = await decideItem(0, 'approve', finalShift);
+  assert.equal(approvedLast.status, 200);
+  assert.deepEqual(await approvedLast.json(), { status: 'approved', remaining: 0 });
+  pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
+  assert.deepEqual(pending, []);
+  assert.equal((await (await request('shifts', 'GET', undefined, driver1)).json()).length, 2);
+});
+
+test('individual approval keeps a request pending when the required vehicle is unavailable', async (t) => {
+  const { request, owner, driver1 } = await setup(t);
+  const requestedShifts = [
+    { startAt, endAt, freeVehicleId: 'car-1' },
+    { startAt: '2027-01-06T09:00:00.000Z', endAt: '2027-01-06T12:00:00.000Z', freeVehicleId: 'car-1' },
+  ];
+  const requestResponse = await request('shifts', 'POST', { shifts: requestedShifts }, driver1);
+  assert.equal(requestResponse.status, 201);
+  const batch = await requestResponse.json();
+  assert.equal((await request('fleet-status', 'PUT', { vehicleId: 'car-1', unavailable: true }, owner)).status, 200);
+
+  const approval = await request('owner-shift-requests/item', 'POST', {
+    id: batch.id, index: 0, action: 'approve',
+    expectedStartAt: startAt, expectedEndAt: endAt,
+  }, owner);
+  assert.equal(approval.status, 409);
+  const pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
+  assert.equal(pending.length, 1);
+  assert.deepEqual(pending[0].payload.shifts, batch.payload.shifts);
+  assert.deepEqual(await (await request('shifts', 'GET', undefined, driver1)).json(), []);
+});
+
+test('owner can remove an expired shift while another shift in its request is still pending', async (t) => {
+  let time = now;
+  const { request, owner, driver1 } = await setup(t, true, ':memory:', () => time);
+  const response = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: '2027-01-05T09:00:00.000Z', endAt: '2027-01-05T12:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-07T09:00:00.000Z', endAt: '2027-01-07T12:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  assert.equal(response.status, 201);
+  const batch = await response.json();
+  time = '2027-01-05T13:00:00.000Z';
+
+  const removal = await request('owner-shift-requests/item', 'POST', {
+    id: batch.id, index: 0, action: 'reject',
+    expectedStartAt: batch.payload.shifts[0].startAt,
+    expectedEndAt: batch.payload.shifts[0].endAt,
+  }, owner);
+  assert.equal(removal.status, 200);
+  assert.deepEqual(await removal.json(), { status: 'rejected', remaining: 1 });
+  const pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
+  assert.deepEqual(pending[0].payload.shifts, [batch.payload.shifts[1]]);
+});
+
 test('a stale free interval rejects a multi-day request without creating a partial request', async (t) => {
   const { request, owner, driver1, driver2, submit, decision } = await setup(t);
   const other = await (await submit(driver2)).json();

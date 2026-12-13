@@ -7,9 +7,20 @@ const byId = (id) => document.getElementById(id);
 for (const input of document.querySelectorAll('input[name="pickup"], input[name="destination"]')) {
   bindAddressAutocomplete(input);
 }
+const ownerPendingDialog = byId('owner-pending-shifts-dialog');
+const ownerPendingList = byId('owner-pending-shifts-list');
+const ownerPendingCount = byId('owner-pending-shifts-count');
+const ownerPendingClose = byId('owner-pending-shifts-close');
+const ownerPendingOpen = byId('owner-pending-shifts-open');
+const ownerPendingDismiss = byId('owner-pending-shifts-dismiss');
 let user = null;
 let sessionReady = false;
 let accountVersion = 0;
+let ownerPendingPollTimer = null;
+let ownerPendingPollToken = 0;
+let ownerPendingPollInFlight = false;
+let ownerPendingPollErrorShown = false;
+const ownerPendingSeenIds = new Set();
 let availabilityVersion = 0;
 let calendarVersion = 0;
 let ownerShiftCalendarVersion = 0;
@@ -850,6 +861,97 @@ function requestDescription(request) {
   return `Změna dne ${copyDateLabel(request.payload.day)}: ${intervals || 'volno'}`;
 }
 
+function ownerRequestIntervals(request) {
+  if (request.kind === 'add') {
+    return Array.isArray(request.payload.shifts) ? request.payload.shifts : [request];
+  }
+  if (request.kind === 'remove') return request.payload.shift ? [request.payload.shift] : [];
+  return Array.isArray(request.payload.intervals) ? request.payload.intervals : [];
+}
+
+function renderOwnerPendingDialog(requests) {
+  ownerPendingCount.textContent = countLabel(requests.length,
+    'čekající žádost', 'čekající žádosti', 'čekajících žádostí');
+  ownerPendingList.replaceChildren();
+  for (const request of requests) {
+    const item = document.createElement('li');
+    item.className = 'owner-pending-request';
+    const heading = document.createElement('h3');
+    heading.textContent = `${request.name} · ${requestDescription(request)}`;
+    const shifts = document.createElement('ul');
+    for (const interval of ownerRequestIntervals(request)) shifts.append(listItem(formatRange(interval)));
+    item.append(heading);
+    if (shifts.childElementCount) item.append(shifts);
+    ownerPendingList.append(item);
+  }
+}
+
+function receiveOwnerPendingRequests(requests) {
+  const pending = requests.filter(({ status }) => status === 'pending');
+  const unseen = pending.filter(({ id }) => !ownerPendingSeenIds.has(id));
+  pending.forEach(({ id }) => ownerPendingSeenIds.add(id));
+  renderOwnerPendingDialog(pending);
+  if (!pending.length) {
+    if (ownerPendingDialog.open) ownerPendingDialog.close();
+    return;
+  }
+  if (unseen.length && !ownerPendingDialog.open) ownerPendingDialog.showModal();
+}
+
+async function checkOwnerPendingRequests() {
+  if (user?.role !== 'owner' || ownerPendingPollInFlight) return;
+  const token = ownerPendingPollToken;
+  const version = accountVersion;
+  ownerPendingPollInFlight = true;
+  try {
+    const requests = await api('owner-shift-requests');
+    if (token !== ownerPendingPollToken || version !== accountVersion || user?.role !== 'owner') return;
+    receiveOwnerPendingRequests(requests);
+    if (ownerPendingPollErrorShown) message('owner-shift-requests-status');
+    ownerPendingPollErrorShown = false;
+  } catch (error) {
+    if (token === ownerPendingPollToken && version === accountVersion && !ownerPendingPollErrorShown) {
+      ownerPendingPollErrorShown = true;
+      accountError('owner-shift-requests-status', error, version);
+    }
+  } finally {
+    if (token === ownerPendingPollToken) ownerPendingPollInFlight = false;
+  }
+}
+
+function stopOwnerPendingPolling() {
+  ownerPendingPollToken += 1;
+  if (ownerPendingPollTimer !== null) clearInterval(ownerPendingPollTimer);
+  ownerPendingPollTimer = null;
+  ownerPendingPollInFlight = false;
+  ownerPendingPollErrorShown = false;
+  ownerPendingSeenIds.clear();
+  if (ownerPendingDialog.open) ownerPendingDialog.close();
+}
+
+function startOwnerPendingPolling() {
+  ownerPendingSeenIds.clear();
+  void checkOwnerPendingRequests();
+  ownerPendingPollTimer = setInterval(() => void checkOwnerPendingRequests(), 30000);
+}
+
+ownerPendingClose.addEventListener('click', () => ownerPendingDialog.close());
+ownerPendingDismiss.addEventListener('click', () => ownerPendingDialog.close());
+ownerPendingOpen.addEventListener('click', () => {
+  ownerPendingDialog.close();
+  if (location.hash !== '#majitel') location.hash = '#majitel';
+  setOwnerWorkspace('shifts');
+  void loadOwnerShiftCalendar();
+  setTimeout(() => {
+    const heading = byId('shift-requests-title');
+    heading.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    heading.focus({ preventScroll: true });
+  }, 0);
+});
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) void checkOwnerPendingRequests();
+});
+
 function renderShiftDraft() {
   shiftDraftList.replaceChildren();
   shiftDraftSection.hidden = !shiftDraftSelections.length;
@@ -941,9 +1043,70 @@ function renderOwnerRequests(requests, version) {
     const heading = document.createElement('h4');
     heading.textContent = `${request.name} · ${requestDescription(request)}`;
     section.append(heading);
-    if (request.kind === 'add' && Array.isArray(request.payload.shifts)) {
+    if (request.kind === 'add') {
       const details = document.createElement('ul');
-      for (const shift of request.payload.shifts) details.append(listItem(formatRange(shift)));
+      details.className = 'owner-request-shifts';
+      for (const [index, shift] of ownerRequestIntervals(request).entries()) {
+        const item = document.createElement('li');
+        item.className = 'owner-request-shift';
+        const form = document.createElement('form');
+        form.className = 'owner-request-shift-form';
+        const fields = document.createElement('div');
+        fields.className = 'owner-request-shift-fields';
+        for (const [field, labelText, at] of [
+          ['startAt', 'Od', shift.startAt], ['endAt', 'Do', shift.endAt],
+        ]) {
+          const label = document.createElement('label');
+          label.textContent = labelText;
+          const input = document.createElement('input');
+          input.type = 'datetime-local';
+          input.name = field;
+          input.required = true;
+          input.value = localMinute(at);
+          label.append(input);
+          fields.append(label);
+        }
+        const actions = document.createElement('div');
+        actions.className = 'actions';
+        const decideItem = async (action, replacement) => {
+          try {
+            await api('owner-shift-requests/item', 'POST', {
+              id: request.id, index, action,
+              expectedStartAt: shift.startAt, expectedEndAt: shift.endAt,
+              ...replacement,
+            });
+            if (version !== accountVersion) return;
+            await loadOwnerShiftCalendar();
+            if (version === accountVersion) {
+              const status = action === 'approve' ? 'Jednotlivá směna byla schválena.'
+                : action === 'reject' ? 'Jednotlivá směna byla zamítnuta.' : 'Čas směny byl upraven.';
+              message('owner-shift-requests-status', status);
+            }
+          } catch (error) {
+            accountError('owner-shift-requests-status', error, version);
+          }
+        };
+        const save = document.createElement('button');
+        save.type = 'submit';
+        save.textContent = 'Uložit čas';
+        const approveItem = calendarAction('Schválit', () => withButton(approveItem, () => decideItem('approve')));
+        const rejectItem = calendarAction('Zamítnout', () => withButton(rejectItem, () => decideItem('reject')));
+        form.addEventListener('submit', (event) => {
+          event.preventDefault();
+          void withButton(save, async () => {
+            try {
+              const values = formValues(form, ['startAt', 'endAt']);
+              await decideItem('edit', values);
+            } catch (error) {
+              accountError('owner-shift-requests-status', error, version);
+            }
+          });
+        });
+        actions.append(save, approveItem, rejectItem);
+        form.append(fields, actions);
+        item.append(form);
+        details.append(item);
+      }
       section.append(details);
     }
     const decide = async (approved) => {
@@ -1086,7 +1249,12 @@ async function loadFleetAndRequests() {
     accountError('fleet-status-message', fleetResult.reason, version);
   }
   updateOwnerVehicles();
-  if (requestResult.status === 'fulfilled') renderOwnerRequests(requestResult.value, version);
+  if (requestResult.status === 'fulfilled') {
+    renderOwnerRequests(requestResult.value, version);
+    receiveOwnerPendingRequests(requestResult.value);
+    if (ownerPendingPollErrorShown) message('owner-shift-requests-status');
+    ownerPendingPollErrorShown = false;
+  }
   else accountError('owner-shift-requests-status', requestResult.reason, version);
 }
 
@@ -1367,6 +1535,7 @@ byId('edit-driver-day').addEventListener('click', () => {
 });
 
 function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
+  stopOwnerPendingPolling();
   accountVersion += 1;
   user = nextUser;
   sessionReady = true;
@@ -1462,6 +1631,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   message('owner-shift-calendar-status');
   message('owner-booking-calendar-status');
   message('phone-status');
+  if (user?.role === 'owner') startOwnerPendingPolling();
 }
 
 function accountError(id, error, version) {

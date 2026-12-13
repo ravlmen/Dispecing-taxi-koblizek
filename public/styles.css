@@ -61,7 +61,24 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
 }
+#owner-pending-shifts-dialog {
+  width: min(54rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
+  overflow: auto; border: 2px solid #bd2626; border-radius: 1rem; padding: clamp(1rem, 3vw, 1.75rem);
+  color: inherit; box-shadow: 0 1rem 4rem #17181b45;
+}
 #day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop, #edit-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#owner-pending-shifts-dialog::backdrop { background: rgb(21 24 27 / 72%); }
+#owner-pending-shifts-title { font-size: clamp(1.5rem, 4vw, 2rem); }
+.owner-pending-shifts-count { color: #a11b1b; font-size: 1.1rem; font-weight: 850; }
+.owner-pending-shifts-list { display: grid; gap: .75rem; max-height: min(55vh, 32rem); overflow: auto; padding: 0; list-style: none; }
+.owner-pending-request { padding: .85rem 1rem; border: 1px solid #dfbaba; border-inline-start: .4rem solid #bd2626; border-radius: .65rem; background: #fff8f8; }
+.owner-pending-request h3 { margin: 0 0 .4rem; }
+.owner-pending-request ul { margin: 0; padding-inline-start: 1.3rem; }
+.owner-request-shifts { display: grid; gap: .7rem; margin-block: .6rem 1rem; padding-inline-start: 1.3rem; }
+.owner-request-shift { padding-inline-start: .2rem; }
+.owner-request-shift-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: .6rem; padding: .7rem; border: 1px solid var(--dispatch-border); border-radius: .55rem; background: var(--dispatch-surface); }
+.owner-request-shift-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr)); gap: .6rem; }
+.owner-request-shift .actions { display: flex; flex-wrap: wrap; gap: .5rem; }
 #day-booking-dialog { overflow-wrap: anywhere; }
 #day-booking-title, #edit-booking-title { margin-top: 0; }
 #day-booking-dialog form, #edit-booking-dialog form { margin-top: .75rem; }

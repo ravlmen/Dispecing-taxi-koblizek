@@ -370,6 +370,8 @@ export function openStore(filename) {
   const insertRequest = db.prepare(`INSERT INTO shift_requests (driver, kind, start_at, end_at, payload, created_at)
     VALUES (?, ?, ?, ?, ?, ?) RETURNING id`);
   const updateRequest = db.prepare(`UPDATE shift_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`);
+  const updatePendingRequest = db.prepare(`UPDATE shift_requests SET start_at = ?, end_at = ?, payload = ?
+    WHERE id = ? AND status = 'pending'`);
   const supersedeDayRequest = db.prepare(`UPDATE shift_requests SET status = 'withdrawn', decided_at = ?
     WHERE driver = ? AND kind = 'day' AND start_at = ? AND status = 'pending'`);
   const daySnapshot = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
@@ -775,6 +777,52 @@ export function openStore(filename) {
       }
       updateRequest.run('approved', now, id);
       return { status: 'approved' };
+    }),
+    decideShiftRequestItem: (id, index, action, expected, replacement, now, vehicles, claims = new Map()) => write(() => {
+      const request = requestRecord(getRequest.get(id));
+      if (!request || request.status !== 'pending' || request.kind !== 'add') return { status: 'missing' };
+      const shifts = Array.isArray(request.payload.shifts)
+        ? [...request.payload.shifts] : [{ startAt: request.startAt, endAt: request.endAt }];
+      const shift = shifts[index];
+      if (!shift) return { status: 'missing' };
+      if (shift.startAt !== expected.startAt || shift.endAt !== expected.endAt) return { status: 'item-changed' };
+
+      if (action === 'edit') {
+        if (replacement.startAt <= now || replacement.endAt <= now) return { status: 'expired' };
+        if (replacement.endAt <= replacement.startAt) return { status: 'invalid' };
+        if (shifts.some((other, otherIndex) => otherIndex !== index
+            && replacement.startAt < other.endAt && replacement.endAt > other.startAt)
+            || driverConflict.get(request.driver, 0, replacement.endAt, replacement.startAt)) {
+          return { status: 'overlap' };
+        }
+        shifts[index] = { ...shift, ...replacement };
+      } else {
+        if (action === 'approve') {
+          if (shift.startAt <= now || shift.endAt <= now) return { status: 'expired' };
+          if (driverConflict.get(request.driver, 0, shift.endAt, shift.startAt)) return { status: 'overlap' };
+          insertVehicleShift.run(request.driver, shift.startAt, shift.endAt, null);
+          const allocation = planFleet(vehicles, claims, now);
+          if (!allocation) return { status: 'vehicle-conflict', rollback: true };
+          applyFleetPlan(allocation);
+          clearAvailability.run(request.driver, shift.endAt, shift.startAt);
+          shifts.splice(index, 1);
+          if (!shifts.length) {
+            updateRequest.run('approved', now, id);
+            return { status: 'approved', remaining: 0 };
+          }
+        } else {
+          shifts.splice(index, 1);
+        }
+      }
+
+      if (!shifts.length) {
+        updateRequest.run('rejected', now, id);
+        return { status: 'rejected', remaining: 0 };
+      }
+      const start = shifts.reduce((earliest, item) => item.startAt < earliest ? item.startAt : earliest, shifts[0].startAt);
+      const end = shifts.reduce((latest, item) => item.endAt > latest ? item.endAt : latest, shifts[0].endAt);
+      updatePendingRequest.run(start, end, JSON.stringify({ ...request.payload, shifts }), id);
+      return { status: action === 'edit' ? 'edited' : action === 'approve' ? 'approved' : 'rejected', remaining: shifts.length };
     }),
     addVehicleShift: (driver, start, end, vehicleId, vehicles, claims, now) => write(() => {
       if (!vehicleId || unavailableVehicle.get(vehicleId)) return { status: 'vehicle-unavailable' };
