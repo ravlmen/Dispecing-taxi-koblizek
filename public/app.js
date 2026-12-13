@@ -136,7 +136,7 @@ const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
   compactMonth: true,
   compactMonthLabel: 'Řidiči ve směně',
   compactShiftMarker: ({ names }) => ({
-    text: names.join(', '),
+    text: names.join('\n'),
     title: `Ve směně: ${names.join(', ')}`,
   }),
   showBookings: () => false,
