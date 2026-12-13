@@ -98,12 +98,12 @@
         </details>
         </section>
         <section id="driver-shifts-panel" aria-labelledby="driver-shifts-tab" hidden>
-        <p>Pod každým dnem vidíte plán směn a volné časy svých aut. Volné úseky přidávejte do seznamu; směny z více dnů odešlete společně jednou žádostí. Směny i auta se při schvalování mohou přeplánovat. Stávající směny platí až do schválení majitelem.</p>
+        <p>Pod každým dnem vidíte plán směn a volné časy svých aut. Vyberte jeden nebo více volných úseků, upravte jejich časy a přidejte je do společné žádosti. Úseky z více dnů odešlete majiteli najednou. Stávající směny platí až do schválení změny majitelem.</p>
         <section id="shift-draft" class="owner-workspace-card" aria-labelledby="shift-draft-title" hidden>
           <h3 id="shift-draft-title">Připravené směny k odeslání</h3>
           <ul id="shift-draft-list" class="shift-list"></ul>
           <div class="actions">
-            <button type="button" id="submit-shift-draft">Odeslat žádost majiteli</button>
+            <button type="button" id="submit-shift-draft">Odeslat žádost o dostupnost</button>
             <button type="button" class="secondary" id="clear-shift-draft">Vymazat výběr</button>
           </div>
         </section>
@@ -130,13 +130,10 @@
         <form id="quick-shift" class="day-availability" hidden>
           <fieldset>
             <legend>Přidat směnu z vybraného volného času</legend>
-            <p id="quick-shift-selection"></p>
-            <div class="availability-row">
-              <label>Od <input type="time" name="from" required></label>
-              <label>Do <input type="time" name="to" required></label>
-            </div>
-            <p>Konec dne je 00:00. Přidání do seznamu ještě žádost neodesílá. Auto je orientační; dostupnost se znovu ověří při odeslání a schválení majitelem.</p>
-            <button type="submit">Přidat tento úsek do žádosti</button>
+            <p id="quick-shift-selection">Vyberte jeden nebo více volných časů. Každý úsek můžete upravit nebo odebrat.</p>
+            <div id="quick-shift-rows"></div>
+            <p>Konec dne je 00:00. Přidání úseků do žádosti je zatím neodesílá. Auto je orientační; dostupnost se znovu ověří při odeslání a schválení majitelem.</p>
+            <button type="submit">Přidat vybrané úseky do žádosti</button>
           </fieldset>
           <p class="message" id="quick-shift-status" role="status"></p>
         </form>
@@ -159,7 +156,7 @@
           </fieldset>
           <p>Odesláním požádáte o nahrazení dostupnosti vybraného dne. U dnešního dne se po schválení mění jen zbývající čas.</p>
           <div class="actions">
-            <button type="submit">Odeslat žádost o dostupnost</button>
+            <button type="submit">Požádat o změnu dostupnosti</button>
             <button type="button" class="secondary" id="show-copy-shifts" aria-controls="copy-shifts" aria-expanded="false" hidden>Kopírovat směny do dalších dnů</button>
           </div>
         </form>

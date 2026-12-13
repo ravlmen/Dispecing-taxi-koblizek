@@ -56,6 +56,7 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 .day-availability fieldset { display: grid; gap: .75rem; min-width: 0; }
 .day-availability fieldset button { justify-self: start; }
 .availability-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .5rem; }
+.quick-shift-row > strong { flex: 1 0 100%; }
 #day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog {
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
@@ -113,6 +114,8 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .capacity-free { border-color: #227047; background: #e7f5eb; color: #164b2f; }
 .capacity-own { border-color: #2660a3; background: #e8f1fc; color: #194879; }
 .capacity-other { border-color: #aa6311; background: #fff1dc; color: #633d0e; }
+.capacity-request-pending { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
+.capacity-request-draft { border-color: #946600; background: #fff6d8; color: #574000; }
 .capacity-unavailable, .capacity-warning { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
 .capacity-warning { border-left: .3rem solid; padding: .45rem .6rem; }
 .capacity-current { font-weight: 750; }
@@ -164,6 +167,11 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 #drivers-status { overflow-wrap: anywhere; }
 .shift-list { list-style: none; padding: 0; }
 .shift-list li { border-top: 1px solid #d6e0e9; padding: .65rem 0; }
+.shift-list > li.capacity-request-pending, .shift-list > li.capacity-own {
+  border-left: .3rem solid;
+  border-radius: .3rem;
+  padding: .35rem .55rem;
+}
 #driver-priority-list li { margin-block: .45rem; }
 .priority-controls { display: inline-flex; flex-wrap: wrap; gap: .35rem; }
 .table-wrap { overflow-x: auto; border: 1px solid var(--dispatch-border); border-radius: .75rem; }
@@ -207,6 +215,7 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   background: #d7f0e2; color: #145942; font-size: .68rem; font-weight: 750;
   line-height: 1.35; text-align: center; overflow-wrap: anywhere;
 }
+.shift-calendar-shift-approved { background: #dceaff; color: #194879; }
 .shift-calendar-day-off-marker { background: #fde3e6; color: #84252d; }
 .shift-chip { border-radius: .25rem; padding: .14rem .35rem; background: #d7f0e2; color: #145942; font-size: .82rem; overflow-wrap: anywhere; }
 .shift-off { background: #fde3e6; color: #84252d; }
@@ -221,6 +230,10 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 }
 .driver-fleet-legend { display: flex; flex-wrap: wrap; gap: .35rem; }
 .driver-fleet-legend span { border-radius: .3rem; padding: .18rem .4rem; font-size: .8rem; }
+.driver-fleet-entry.capacity-request-pending, .driver-fleet-entry.capacity-request-draft {
+  border-left: .3rem solid;
+  white-space: normal;
+}
 .driver-fleet-calendar button.shift-calendar-date::after { display: none; }
 .driver-fleet-long-date { display: none; }
 .driver-fleet-entries { text-align: left; }

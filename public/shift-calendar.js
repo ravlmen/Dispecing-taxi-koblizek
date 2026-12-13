@@ -78,6 +78,7 @@ export function createShiftCalendar(root, {
     text: filtered ? '✓' : `${count}×`,
     title: filtered ? `Ve směně: ${driverNames[0]}` : `Ve směně: ${driverNames.join(', ')}`,
   }),
+  dayMarkers = () => [],
 }) {
   let view = 'month';
   let version = 0;
@@ -108,6 +109,8 @@ export function createShiftCalendar(root, {
   bookingLegend.hidden = !showBookings();
   const fleetLegend = element('span', '', 'driver-fleet-legend');
   fleetLegend.append(element('span', 'Moje směna', 'capacity-own'), element('span', 'Směna kolegy', 'capacity-other'),
+    element('span', 'Čeká na schválení', 'capacity-request-pending'),
+    element('span', 'Rozpracovaná žádost', 'capacity-request-draft'),
     element('span', 'Volno pro mě', 'capacity-free'), element('span', 'Mimo provoz', 'capacity-unavailable'));
   legend.append(fleetLegend);
   fleetLegend.hidden = true;
@@ -224,9 +227,8 @@ export function createShiftCalendar(root, {
       if (!compact && withShifts && !entries.length) entries.push(element('li', 'Bez směny', 'shift-chip shift-empty'));
       const list = element('ul', '', 'shift-calendar-entries');
       if (withFleet) {
-        const { vehicles, unknownVehicles } = result.vehicleDays[day];
+        const { vehicles } = result.vehicleDays[day];
         list.classList.add('driver-fleet-entries');
-        if (unknownVehicles) list.append(element('li', 'Neurčené auto · volné časy jsou omezené', 'capacity-warning'));
         if (!vehicles.length) list.append(element('li', 'Žádné povolené auto', 'capacity-warning'));
         for (const vehicle of vehicles) {
           const item = element('li', '', 'driver-fleet-vehicle');
@@ -264,6 +266,12 @@ export function createShiftCalendar(root, {
           }
           list.append(item);
         }
+        for (const markerInfo of dayMarkers(day)) {
+          const marker = element('li', `${markerInfo.label} · ${dayRange(day, markerInfo)}`,
+            `driver-fleet-entry capacity-${markerInfo.kind}`);
+          marker.title = marker.textContent;
+          list.append(marker);
+        }
       } else if (compact) {
         list.classList.add('shift-calendar-entries-compact');
         const driversOnShift = new Set(dayShifts.map(({ driver }) => driver));
@@ -271,6 +279,7 @@ export function createShiftCalendar(root, {
           const namesOnShift = [...driversOnShift].map((username) => names.get(username) ?? username);
           const markerInfo = compactShiftMarker({ count: driversOnShift.size, names: namesOnShift, filtered: Boolean(driver) });
           const marker = element('li', markerInfo.text, 'shift-calendar-shift-marker');
+          if (markerInfo.className) marker.classList.add(markerInfo.className);
           marker.title = markerInfo.title;
           marker.setAttribute('aria-label', marker.title);
           list.append(marker);
