@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayRange, filterOwnerBookings, hasFullDayShift, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants, shiftDay, shiftWithinFreeInterval } from '../public/calendar.js';
+import { dayRange, filterOwnerBookings, formatRange, hasFullDayShift, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants, shiftDay, shiftWithinFreeInterval } from '../public/calendar.js';
 
 const booking = (id, from, to) => ({
   booking: { id, busyFrom: pragueInstants(from)[0], endAt: pragueInstants(to)[0] },
@@ -8,11 +8,11 @@ const booking = (id, from, to) => ({
 
 test('calendar shift ranges show only the selected day while marking overnight continuation', () => {
   const overnight = { startAt: pragueInstants('2026-12-17T22:00')[0], endAt: pragueInstants('2026-12-18T02:00')[0] };
-  assert.equal(dayRange('2026-12-17', overnight), '22:00–24:00 →');
+  assert.equal(dayRange('2026-12-17', overnight), '22:00–23:59 →');
   assert.equal(dayRange('2026-12-18', overnight), '← 00:00–02:00');
   assert.equal(dayRange('2026-12-15', {
     startAt: pragueInstants('2026-12-14T22:00')[0], endAt: pragueInstants('2026-12-16T03:00')[0],
-  }), '← 00:00–24:00 →');
+  }), '← 00:00–23:59 →');
   const repeatedHour = pragueInstants('2027-10-31T02:15');
   assert.equal(dayRange('2027-10-31', {
     startAt: repeatedHour[0], endAt: pragueInstants('2027-10-31T02:45')[0],
@@ -20,6 +20,17 @@ test('calendar shift ranges show only the selected day while marking overnight c
   assert.equal(dayRange('2027-10-31', {
     startAt: repeatedHour[1], endAt: pragueInstants('2027-10-31T02:45')[1],
   }), '02:15 (zimní)–02:45 (zimní)');
+});
+
+test('a full-day shift displays its end on the same calendar date', () => {
+  const shift = {
+    startAt: pragueInstants('2026-12-14T00:00')[0],
+    endAt: pragueInstants('2026-12-15T00:00')[0],
+  };
+  const range = formatRange(shift);
+  assert.equal(range.split('14. 12. 2026').length - 1, 2);
+  assert.match(range, /23:59/);
+  assert.equal(dayRange('2026-12-14', shift), '00:00–23:59');
 });
 
 test('full-day shift detection recognizes continuous day coverage across clock changes', () => {

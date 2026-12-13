@@ -1,4 +1,4 @@
-import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, maxShiftRequestItems, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, filterOwnerBookings, formatRange, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, maxShiftRequestItems, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
 import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
 import { dispatchBases } from './dispatch-bases.js';
@@ -187,13 +187,12 @@ class ApiError extends Error {
 }
 
 const formatAt = (at) => dateFormat.format(new Date(at));
-const formatRange = ({ startAt, endAt }) => `${formatAt(startAt)} – ${formatAt(endAt)}`;
 const hasTimeRanges = (mode) => mode === 'available' || mode === 'unavailable';
 
 function availabilityDescription(availability, shifts) {
   if (!availability) return shifts.length ? 'Směny bez uloženého pravidla dne' : 'Dostupnost zatím nezadaná';
   const { mode, ranges } = availability;
-  const times = ranges.map(({ from, to }) => `${from}–${to === '00:00' ? '24:00' : to}`).join(', ');
+  const times = ranges.map(({ from, to }) => `${from}–${to === '00:00' ? '23:59' : to}`).join(', ');
   if (mode === 'all-day') return 'Můžu celý den';
   if (mode === 'off') return 'Celý den nemůžu';
   return mode === 'available' ? `Můžu: ${times}` : `Můžu celý den kromě: ${times}`;
@@ -631,7 +630,7 @@ function dayTimelineRange(startAt, endAt, day, dayStart, dayEnd) {
   const startsEarlier = startAt < dayStart;
   const endsLater = endAt > dayEnd;
   const carry = [startsEarlier && 'Pokračuje z předchozího dne', endsLater && 'Přesahuje do dalšího dne'].filter(Boolean).join(' · ');
-  const range = `${startsEarlier ? '↑ 00:00' : calendarTime(startAt, day)}–${endAt >= dayEnd ? '24:00' : calendarTime(endAt, day)}${endsLater ? ' ↓' : ''}`;
+  const range = `${startsEarlier ? '↑ 00:00' : calendarTime(startAt, day)}–${endAt >= dayEnd ? '23:59' : calendarTime(endAt, day)}${endsLater ? ' ↓' : ''}`;
   return { range, carry };
 }
 

@@ -10,6 +10,10 @@ export const dateFormat = new Intl.DateTimeFormat('cs-CZ', {
 export const localMinute = (value) => local.format(new Date(value)).replace(' ', 'T');
 export const localDay = (value) => localMinute(value).slice(0, 10);
 export const addMinutes = (at, minutes) => new Date(Date.parse(at) + minutes * 60000).toISOString();
+export function formatRange({ startAt, endAt }) {
+  const displayEndAt = localMinute(endAt).endsWith('T00:00') ? addMinutes(endAt, -1) : endAt;
+  return `${dateFormat.format(new Date(startAt))} – ${dateFormat.format(new Date(displayEndAt))}`;
+}
 export const stepMinutes = 30;
 export const bookingDays = 90;
 export const maxShiftCopyDays = 31;
@@ -78,7 +82,7 @@ export function dayRange(day, { startAt, endAt }) {
     return `${local.slice(-5)}${suffix}`;
   };
   const from = startAt < dayStart ? '00:00' : formatTime(startAt);
-  const to = endAt >= dayEnd ? '24:00' : formatTime(endAt);
+  const to = endAt >= dayEnd ? '23:59' : formatTime(endAt);
   return `${startAt < dayStart ? '← ' : ''}${from}–${to}${endAt > dayEnd ? ' →' : ''}`;
 }
 

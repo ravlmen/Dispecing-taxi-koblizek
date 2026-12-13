@@ -230,7 +230,7 @@ export function createShiftCalendar(root, {
       } else {
         entries = dayShifts.map(({ driver, startAt, endAt }) => {
           const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
-          const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
+          const to = endAt >= dayEnd ? '23:59' : localMinute(endAt).slice(-5);
           return element('li', label(driver, `${from}–${to}`), 'shift-chip');
         });
       }
