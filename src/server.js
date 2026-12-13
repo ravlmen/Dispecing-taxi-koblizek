@@ -1280,6 +1280,9 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'GET /api/shift-requests':
           requireRole(user, 'driver');
           return send(res, 200, store.shiftRequests(user.username, clock()));
+        case 'GET /api/driver-shift-notifications':
+          requireRole(user, 'driver');
+          return send(res, 200, store.driverShiftNotifications(user.username, clock()));
         case 'GET /api/owner-shift-requests': {
           requireRole(user, 'owner');
           const names = new Map((await activeDrivers()).map(({ username, name }) => [username, name]));

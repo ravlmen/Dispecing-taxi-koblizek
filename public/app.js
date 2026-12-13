@@ -1015,13 +1015,17 @@ function renderDriverShiftApprovalDialog() {
     const item = document.createElement('li');
     item.className = 'driver-shift-approval-item';
     const heading = document.createElement('h3');
-    heading.textContent = notification.kind === 'partial-approved'
-      ? 'Část žádosti byla schválena' : 'Žádost o směnu byla schválena';
+    heading.textContent = notification.kind === 'cancelled' ? 'Majitel zrušil směnu'
+      : notification.kind === 'partial-approved' ? 'Část žádosti byla schválena' : 'Žádost o směnu byla schválena';
     item.append(heading);
     if (notification.kind === 'partial-approved') {
       const partial = document.createElement('p');
       partial.textContent = 'Ostatní úseky žádosti ještě čekají na rozhodnutí.';
       item.append(partial);
+    } else if (notification.kind === 'cancelled') {
+      const cancelled = document.createElement('p');
+      cancelled.textContent = 'Tato směna již neplatí.';
+      item.append(cancelled);
     }
     const shifts = document.createElement('ul');
     for (const shift of notification.shifts) shifts.append(listItem(formatRange(shift)));
@@ -1030,14 +1034,20 @@ function renderDriverShiftApprovalDialog() {
   }
 }
 
-function receiveDriverShiftApprovals(requests) {
+function receiveDriverShiftApprovals(requests, cancellations) {
   const activeIds = new Set(driverShiftApprovalQueue.map(({ notificationId }) => notificationId));
-  const unseen = requests.flatMap((request) => {
+  const approvals = requests.flatMap((request) => {
     const notifications = request.payload?.driverNotifications;
     return Array.isArray(notifications) ? notifications
       .filter(({ id, kind }) => id && ['approved', 'partial-approved'].includes(kind))
-      .map((notification) => ({ ...notification, notificationId: `${request.id}:${notification.id}` })) : [];
-  }).filter(({ notificationId }) =>
+      .map((notification) => ({
+        ...notification, notificationId: `${request.id}:${notification.id}:${notification.createdAt}`,
+      })) : [];
+  });
+  const cancelled = cancellations.map(({ id, shift, createdAt }) => ({
+    kind: 'cancelled', shifts: [shift], notificationId: `cancelled:${id}:${createdAt}`,
+  }));
+  const unseen = [...approvals, ...cancelled].filter(({ notificationId }) =>
     !driverShiftApprovalSeenIds.has(notificationId) && !activeIds.has(notificationId));
   if (!unseen.length) return;
   driverShiftApprovalQueue.push(...unseen);
@@ -1063,9 +1073,11 @@ async function checkDriverShiftApprovals() {
   const version = accountVersion;
   driverShiftApprovalPollInFlight = true;
   try {
-    const requests = await api('shift-requests');
+    const [requests, cancellations] = await Promise.all([
+      api('shift-requests'), api('driver-shift-notifications'),
+    ]);
     if (token !== driverShiftApprovalPollToken || version !== accountVersion || user?.role !== 'driver') return;
-    receiveDriverShiftApprovals(requests);
+    receiveDriverShiftApprovals(requests, cancellations);
     driverShiftApprovalPollErrorShown = false;
   } catch (error) {
     if (token === driverShiftApprovalPollToken && version === accountVersion
@@ -2056,10 +2068,12 @@ async function loadShifts() {
   void loadDriverCapacity(day, version, request);
   let calendar;
   let allRequests;
+  let cancellations;
   try {
-    [calendar, allRequests] = await Promise.all([
+    [calendar, allRequests, cancellations] = await Promise.all([
       api(`driver-calendar?date=${encodeURIComponent(day)}`),
       api('shift-requests'),
+      api('driver-shift-notifications'),
     ]);
   } catch (error) {
     if (version !== accountVersion || request !== calendarVersion) return;
@@ -2067,7 +2081,7 @@ async function loadShifts() {
     throw error;
   }
   if (version !== accountVersion || request !== calendarVersion) return;
-  receiveDriverShiftApprovals(allRequests);
+  receiveDriverShiftApprovals(allRequests, cancellations);
   const { shifts, bookings, availability, requests } = calendar;
   driverShiftRequests = allRequests;
   driverShiftOverview.render();

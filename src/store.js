@@ -37,6 +37,15 @@ export function openStore(filename) {
       decided_at TEXT
     ) STRICT;
     CREATE INDEX IF NOT EXISTS shift_requests_driver ON shift_requests (driver, start_at, status);
+    CREATE TABLE IF NOT EXISTS driver_shift_notifications (
+      id INTEGER PRIMARY KEY,
+      driver TEXT NOT NULL,
+      kind TEXT NOT NULL CHECK (kind = 'cancelled'),
+      payload TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX IF NOT EXISTS driver_shift_notifications_driver_time
+      ON driver_shift_notifications (driver, created_at);
     CREATE TABLE IF NOT EXISTS unavailable_vehicles (
       vehicle_id TEXT PRIMARY KEY
     ) STRICT;
@@ -374,6 +383,11 @@ export function openStore(filename) {
     WHERE id = ? AND status = 'pending'`);
   const updatePendingRequest = db.prepare(`UPDATE shift_requests SET start_at = ?, end_at = ?, payload = ?
     WHERE id = ? AND status = 'pending'`);
+  const insertDriverShiftNotification = db.prepare(`INSERT INTO driver_shift_notifications
+    (driver, kind, payload, created_at) VALUES (?, 'cancelled', ?, ?) RETURNING id`);
+  const driverShiftNotifications = db.prepare(`SELECT id, kind, payload, created_at AS createdAt
+    FROM driver_shift_notifications WHERE driver = ? AND created_at >= ? ORDER BY id DESC LIMIT 200`);
+  const removeOldDriverShiftNotifications = db.prepare('DELETE FROM driver_shift_notifications WHERE created_at < ?');
   const supersedeDayRequest = db.prepare(`UPDATE shift_requests SET status = 'withdrawn', decided_at = ?
     WHERE driver = ? AND kind = 'day' AND start_at = ? AND status = 'pending'`);
   const daySnapshot = db.prepare(`SELECT id, driver, start_at AS startAt, end_at AS endAt, vehicle_id AS vehicleId
@@ -654,6 +668,11 @@ export function openStore(filename) {
     dayShifts: (driver, start, end) => dayShifts.all(driver, end, start),
     shiftRequests: (driver, now) => requests.all(driver, driver, now).map(requestRecord),
     shiftRequest: (id) => requestRecord(getRequest.get(id)),
+    driverShiftNotifications: (driver, now) => {
+      const cutoff = new Date(Date.parse(now) - 90 * 24 * 60 * 60 * 1000).toISOString();
+      return driverShiftNotifications.all(driver, cutoff).reverse().map(({ payload, ...notification }) =>
+        ({ ...notification, ...JSON.parse(payload) }));
+    },
     acquireFleetLock: (token, now, expiresAt) => Boolean(acquireFleetLock.get(token, expiresAt, now)),
     releaseFleetLock: (token) => releaseFleetLock.run(token).changes === 1,
     vehicleShifts: (now) => futureVehicleShifts.all(now),
@@ -897,6 +916,8 @@ export function openStore(filename) {
       const shift = removeShift.get(id, current.driver, now);
       if (!shift) return { status: 'booked' };
       clearAvailability.run(current.driver, current.endAt, current.startAt);
+      removeOldDriverShiftNotifications.run(new Date(Date.parse(now) - 90 * 24 * 60 * 60 * 1000).toISOString());
+      insertDriverShiftNotification.run(current.driver, JSON.stringify({ shift: current }), now);
       return { shift };
     }),
     close: () => db.close(),

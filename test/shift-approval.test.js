@@ -351,6 +351,8 @@ test('only the owner can remove future shifts and bookings protect an assigned s
   const shift = await created.json();
   const path = `owner-shifts/${shift.id}`;
 
+  assert.equal((await request('driver-shift-notifications', 'GET', undefined, owner)).status, 403);
+  assert.deepEqual(await (await request('driver-shift-notifications', 'GET', undefined, driver1)).json(), []);
   assert.equal((await request(path, 'DELETE')).status, 401);
   assert.equal((await request(path, 'DELETE', undefined, driver1)).status, 403);
   const booking = await request('phone-bookings', 'POST', {
@@ -372,6 +374,13 @@ test('only the owner can remove future shifts and bookings protect an assigned s
   assert.equal(removable.status, 201);
   const nextShift = await removable.json();
   assert.equal((await request(`owner-shifts/${nextShift.id}`, 'DELETE', undefined, owner)).status, 204);
+  const notifications = await (await request('driver-shift-notifications', 'GET', undefined, driver1)).json();
+  assert.equal(notifications.length, 1);
+  assert.deepEqual(notifications[0], {
+    id: 1, kind: 'cancelled',
+    shift: { id: nextShift.id, driver: 'driver1', startAt: nextStart, endAt: nextEnd, vehicleId: 'car-1' },
+    createdAt: now,
+  });
   const removedCalendar = await (await request('owner-calendar?date=2027-01-06', 'GET', undefined, owner)).json();
   assert.equal(removedCalendar.drivers.find(({ username }) => username === 'driver1').shifts.length, 0);
 });
