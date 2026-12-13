@@ -179,6 +179,8 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
   border-radius: 1rem;
   background: #fff;
 }
+.owner-shift-requests-panel { border: 2px solid #d68a8a; border-inline-start: .45rem solid #bd2626; background: #fff4f4; }
+.owner-shift-requests-panel > h3 { margin-top: 0; color: #7a1d23; }
 .owner-workspace-card[open], .owner-workspace-card:not(details) { box-shadow: 0 .25rem .8rem #17181b08; }
 .owner-workspace-card > summary { cursor: pointer; font-weight: 750; }
 .owner-workspace-card > summary::marker { color: #785600; }
