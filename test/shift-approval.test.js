@@ -328,6 +328,38 @@ test('owner-created shifts reallocate other future shifts without exceeding vehi
   assert.equal(calendar.drivers.find(({ username }) => username === 'driver2').shifts[0].vehicleId, 'car-2');
 });
 
+test('only the owner can remove future shifts and bookings protect an assigned shift', async (t) => {
+  const { request, owner, driver1 } = await setup(t);
+  const created = await request('owner-shifts', 'POST', { driver: 'driver1', vehicleId: 'car-1', startAt, endAt }, owner);
+  assert.equal(created.status, 201);
+  const shift = await created.json();
+  const path = `owner-shifts/${shift.id}`;
+
+  assert.equal((await request(path, 'DELETE')).status, 401);
+  assert.equal((await request(path, 'DELETE', undefined, driver1)).status, 403);
+  const booking = await request('phone-bookings', 'POST', {
+    customer: 'Test', phone: '+420777123456', pickup: 'A', destination: 'B',
+    pickupAt: '2027-01-05T13:00:00.000Z',
+    startAt: '2027-01-05T12:45:00.000Z', endAt: '2027-01-05T13:45:00.000Z',
+  }, driver1);
+  assert.equal(booking.status, 201);
+  assert.equal((await request(path, 'DELETE', undefined, owner)).status, 409);
+
+  const protectedCalendar = await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json();
+  assert.equal(protectedCalendar.drivers.find(({ username }) => username === 'driver1').shifts.length, 1);
+
+  const nextStart = '2027-01-06T07:00:00.000Z';
+  const nextEnd = '2027-01-06T15:00:00.000Z';
+  const removable = await request('owner-shifts', 'POST', {
+    driver: 'driver1', vehicleId: 'car-1', startAt: nextStart, endAt: nextEnd,
+  }, owner);
+  assert.equal(removable.status, 201);
+  const nextShift = await removable.json();
+  assert.equal((await request(`owner-shifts/${nextShift.id}`, 'DELETE', undefined, owner)).status, 204);
+  const removedCalendar = await (await request('owner-calendar?date=2027-01-06', 'GET', undefined, owner)).json();
+  assert.equal(removedCalendar.drivers.find(({ username }) => username === 'driver1').shifts.length, 0);
+});
+
 test('drivers safely exchange permitted cars during approved shifts', async (t) => {
   let time = now;
   const { request, owner, driver1, driver2, submit, decision, claim, vehicles } = await setup(t, true, ':memory:', () => time);

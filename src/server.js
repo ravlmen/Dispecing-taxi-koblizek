@@ -1677,6 +1677,17 @@ export function createApp(filename, accounts, publicUrl = null, {
           });
         }
         default: {
+          const ownerShiftMatch = route.match(/^DELETE \/api\/owner-shifts\/([1-9]\d*)$/);
+          if (ownerShiftMatch) {
+            requireRole(user, 'owner');
+            const id = Number(ownerShiftMatch[1]);
+            if (!Number.isSafeInteger(id)) shiftProblem('missing');
+            return await withFleetLock(async () => {
+              const result = store.removeOwnerShift(id, clock());
+              if (!result.shift) shiftProblem(result.status);
+              return send(res, 204);
+            });
+          }
           const match = route.match(/^DELETE \/api\/shifts\/([1-9]\d*)$/);
           if (match) {
             requireRole(user, 'driver');

@@ -57,7 +57,7 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
 .day-availability fieldset button { justify-self: start; }
 .availability-row { display: flex; flex-wrap: wrap; align-items: end; gap: .5rem; margin-bottom: .5rem; }
 .quick-shift-row > strong { flex: 1 0 100%; }
-#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog, #edit-booking-dialog {
+#day-availability-dialog, #move-booking-dialog, #cancel-booking-dialog, #day-booking-dialog, #edit-booking-dialog, #owner-shift-delete-dialog {
   width: min(36rem, calc(100% - 1rem)); max-height: calc(100dvh - 1rem);
   overflow: auto; border: 1px solid #9badbf; border-radius: .75rem; padding: 1rem; color: inherit;
 }
@@ -66,7 +66,7 @@ form { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 1
   overflow: auto; border: 2px solid #bd2626; border-radius: 1rem; padding: clamp(1rem, 3vw, 1.75rem);
   color: inherit; box-shadow: 0 1rem 4rem #17181b45;
 }
-#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop, #edit-booking-dialog::backdrop { background: rgb(21 37 57 / 55%); }
+#day-availability-dialog::backdrop, #move-booking-dialog::backdrop, #cancel-booking-dialog::backdrop, #day-booking-dialog::backdrop, #edit-booking-dialog::backdrop, #owner-shift-delete-dialog::backdrop { background: rgb(21 37 57 / 55%); }
 #owner-pending-shifts-dialog::backdrop { background: rgb(21 24 27 / 72%); }
 #owner-pending-shifts-title { font-size: clamp(1.5rem, 4vw, 2rem); }
 .owner-pending-shifts-count { color: #a11b1b; font-size: 1.1rem; font-weight: 850; }
@@ -326,7 +326,7 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .owner-shift-entry-pending .owner-shift-entry-vehicle { color: inherit; font-weight: 750; }
 .owner-shift-entry-time { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
 .owner-shift-entry-vehicle { color: var(--dispatch-muted); font-size: .9rem; }
-.owner-shift-entry button { grid-column: 2; grid-row: 1 / span 2; }
+.owner-shift-entry-actions { grid-column: 2; grid-row: 1 / span 2; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .35rem; }
 .owner-shift-empty { margin: 0; }
 .owner-booking-list-wrap { max-height: 48rem; overflow: auto; }
 .owner-booking-list { margin-top: 0; }

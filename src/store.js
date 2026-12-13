@@ -872,6 +872,14 @@ export function openStore(filename) {
       clearAvailability.run(driver, end, start);
       return { shift };
     }),
+    removeOwnerShift: (id, now) => write(() => {
+      const current = ownerShift.get(id);
+      if (!current || current.startAt <= now) return { status: 'missing' };
+      const shift = removeShift.get(id, current.driver, now);
+      if (!shift) return { status: 'booked' };
+      clearAvailability.run(current.driver, current.endAt, current.startAt);
+      return { shift };
+    }),
     close: () => db.close(),
   };
 }

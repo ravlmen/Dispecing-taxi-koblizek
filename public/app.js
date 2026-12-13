@@ -27,6 +27,9 @@ let ownerShiftCalendarVersion = 0;
 let ownerBookingsCalendarVersion = 0;
 let ownerShiftDayData = null;
 let ownerBookingsDayData = null;
+let ownerShiftRequests = [];
+let ownerShiftDeleteTarget = null;
+let ownerShiftDeleteInFlight = false;
 const bookingDay = byId('booking-day');
 const bookingSlot = byId('booking-slot');
 const bookingButton = byId('booking').querySelector('button[type="submit"]');
@@ -76,6 +79,10 @@ const ownerShiftVehicle = byId('owner-shift-vehicle');
 const ownerShiftForm = byId('owner-shift');
 const ownerShiftSubmit = byId('owner-shift-submit');
 const ownerShiftCancel = byId('owner-shift-cancel');
+const ownerShiftDeleteDialog = byId('owner-shift-delete-dialog');
+const ownerShiftDeleteSummary = byId('owner-shift-delete-summary');
+const ownerShiftDeleteConfirm = byId('owner-shift-delete-confirm');
+const ownerShiftDeleteCancel = byId('owner-shift-delete-cancel');
 const ownerDayReservations = byId('owner-day-reservations');
 const ownerDayReservationsTitle = byId('owner-day-reservations-title');
 const ownerDayReservationsContent = byId('owner-day-reservations-content');
@@ -543,9 +550,53 @@ function editOwnerShift(shift) {
   ownerShiftCancel.hidden = false;
   message('owner-shift-status', `Upravujete směnu zaměstnance ${shift.name}. Uložením změníte stávající směnu, nevytvoříte další.`);
   setOwnerWorkspace('shifts');
+  const editorDetails = ownerShiftForm.closest('details');
+  if (editorDetails) editorDetails.open = true;
   ownerShiftForm.scrollIntoView({ behavior: 'smooth', block: 'center' });
   ownerShiftForm.elements.namedItem('startAt').focus();
 }
+
+function confirmOwnerShiftRemoval(shift) {
+  if (Date.parse(shift.startAt) <= Date.now()) return;
+  ownerShiftDeleteTarget = shift;
+  const day = ownerShiftDayData?.date ?? localDay(Date.now());
+  ownerShiftDeleteSummary.textContent = `${shift.name} · ${calendarTime(shift.startAt, day)}–${calendarTime(shift.endAt, day)}. Směna bude trvale odebrána.`;
+  message('owner-shift-delete-status');
+  ownerShiftDeleteDialog.showModal();
+}
+
+ownerShiftDeleteCancel.addEventListener('click', () => ownerShiftDeleteDialog.close());
+ownerShiftDeleteDialog.addEventListener('cancel', (event) => {
+  if (ownerShiftDeleteInFlight) event.preventDefault();
+});
+ownerShiftDeleteDialog.addEventListener('close', () => {
+  ownerShiftDeleteTarget = null;
+  message('owner-shift-delete-status');
+});
+ownerShiftDeleteConfirm.addEventListener('click', async () => {
+  const shift = ownerShiftDeleteTarget;
+  if (!shift || ownerShiftDeleteInFlight) return;
+  const version = accountVersion;
+  ownerShiftDeleteInFlight = true;
+  ownerShiftDeleteConfirm.disabled = true;
+  ownerShiftDeleteCancel.disabled = true;
+  message('owner-shift-delete-status', 'Ruším směnu…');
+  try {
+    await api(`owner-shifts/${shift.id}`, 'DELETE');
+    if (version !== accountVersion) return;
+    ownerShiftDeleteDialog.close();
+    await loadOwnerShiftCalendar();
+    if (version === accountVersion && ownerShiftDayData) {
+      message('owner-shift-calendar-status', `Směna zaměstnance ${shift.name} byla zrušena.`);
+    }
+  } catch (error) {
+    accountError('owner-shift-delete-status', error, version);
+  } finally {
+    ownerShiftDeleteInFlight = false;
+    ownerShiftDeleteConfirm.disabled = false;
+    ownerShiftDeleteCancel.disabled = false;
+  }
+});
 
 function openOwnerShift(shift, day, carry) {
   byId('day-booking-title').textContent = `Směna · ${shift.name}`;
@@ -787,9 +838,34 @@ function renderOwnerShiftDay(calendar) {
     vehicleLine.className = 'owner-shift-entry-vehicle';
     vehicleLine.textContent = shift.pending ? 'Žádost čeká na schválení' : vehicleLabel;
     item.append(time, vehicleLine);
-    if (!shift.pending && Date.parse(shift.startAt) > Date.now()) {
-      const edit = calendarAction('Upravit směnu', () => editOwnerShift(shift));
-      item.append(edit);
+    if (Date.parse(shift.startAt) > Date.now()) {
+      const actions = document.createElement('div');
+      actions.className = 'owner-shift-entry-actions';
+      if (shift.pending) {
+        const request = ownerShiftRequests.find(({ id, status, kind }) =>
+          id === shift.requestId && status === 'pending' && kind === 'add');
+        const index = request
+          ? ownerRequestIntervals(request).findIndex((interval) =>
+            interval.startAt === shift.startAt && interval.endAt === shift.endAt)
+          : -1;
+        if (request && index >= 0) {
+          const decide = (action) => (event) => {
+            const button = event.currentTarget;
+            void withButton(button, () => decideOwnerRequestItem(request, index, shift, action, {}, accountVersion));
+          };
+          actions.append(
+            calendarAction('Upravit žádost', () => focusOwnerPendingShift(request, index)),
+            calendarAction('Schválit', decide('approve')),
+            calendarAction('Zamítnout', decide('reject')),
+          );
+        }
+      } else {
+        actions.append(
+          calendarAction('Upravit směnu', () => editOwnerShift(shift)),
+          calendarAction('Zrušit směnu', () => confirmOwnerShiftRemoval(shift)),
+        );
+      }
+      if (actions.childElementCount) item.append(actions);
     }
     root.append(item);
   }
@@ -886,6 +962,8 @@ function renderOwnerPendingDialog(requests) {
 }
 
 function receiveOwnerPendingRequests(requests) {
+  ownerShiftRequests = requests;
+  if (ownerShiftDayData) renderOwnerShiftDay(ownerShiftDayData);
   const pending = requests.filter(({ status }) => status === 'pending');
   const unseen = pending.filter(({ id }) => !ownerPendingSeenIds.has(id));
   pending.forEach(({ id }) => ownerPendingSeenIds.add(id));
@@ -1028,6 +1106,38 @@ function renderDriverRequests(requests, version) {
   }
 }
 
+async function decideOwnerRequestItem(request, index, shift, action, replacement, version) {
+  try {
+    await api('owner-shift-requests/item', 'POST', {
+      id: request.id, index, action,
+      expectedStartAt: shift.startAt, expectedEndAt: shift.endAt,
+      ...replacement,
+    });
+    if (version !== accountVersion) return;
+    await loadOwnerShiftCalendar();
+    if (version === accountVersion) {
+      const status = action === 'approve' ? 'Jednotlivá směna byla schválena.'
+        : action === 'reject' ? 'Jednotlivá směna byla zamítnuta.' : 'Čas směny byl upraven.';
+      message('owner-shift-requests-status', status);
+    }
+  } catch (error) {
+    accountError('owner-shift-requests-status', error, version);
+  }
+}
+
+function focusOwnerPendingShift(request, index) {
+  setOwnerWorkspace('shifts');
+  const section = [...byId('owner-shift-requests').querySelectorAll('[data-request-id]')]
+    .find((item) => item.dataset.requestId === String(request.id));
+  const form = section?.querySelectorAll('.owner-request-shift-form')[index];
+  if (!form) {
+    message('owner-shift-requests-status', 'Žádost se mezitím změnila. Obnovte kalendář a zkuste to znovu.', true);
+    return;
+  }
+  form.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  form.elements.namedItem('startAt').focus();
+}
+
 function renderOwnerRequests(requests, version) {
   const root = byId('owner-shift-requests');
   root.replaceChildren();
@@ -1067,24 +1177,8 @@ function renderOwnerRequests(requests, version) {
         }
         const actions = document.createElement('div');
         actions.className = 'actions';
-        const decideItem = async (action, replacement) => {
-          try {
-            await api('owner-shift-requests/item', 'POST', {
-              id: request.id, index, action,
-              expectedStartAt: shift.startAt, expectedEndAt: shift.endAt,
-              ...replacement,
-            });
-            if (version !== accountVersion) return;
-            await loadOwnerShiftCalendar();
-            if (version === accountVersion) {
-              const status = action === 'approve' ? 'Jednotlivá směna byla schválena.'
-                : action === 'reject' ? 'Jednotlivá směna byla zamítnuta.' : 'Čas směny byl upraven.';
-              message('owner-shift-requests-status', status);
-            }
-          } catch (error) {
-            accountError('owner-shift-requests-status', error, version);
-          }
-        };
+        const decideItem = (action, replacement = {}) =>
+          decideOwnerRequestItem(request, index, shift, action, replacement, version);
         const save = document.createElement('button');
         save.type = 'submit';
         save.textContent = 'Uložit čas';
@@ -1249,6 +1343,7 @@ async function loadFleetAndRequests() {
   }
   updateOwnerVehicles();
   if (requestResult.status === 'fulfilled') {
+    ownerShiftRequests = requestResult.value;
     renderOwnerRequests(requestResult.value, version);
     receiveOwnerPendingRequests(requestResult.value);
     if (ownerPendingPollErrorShown) message('owner-shift-requests-status');
@@ -1559,6 +1654,8 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   renderShiftDraft();
   message('shift-draft-status');
   byId('owner-shift-requests').replaceChildren();
+  ownerShiftRequests = [];
+  if (ownerShiftDeleteDialog.open) ownerShiftDeleteDialog.close();
   byId('fleet-status').replaceChildren();
   byId('owner-assignments-list').replaceChildren();
   byId('owner-assignments-save').disabled = true;

@@ -406,6 +406,15 @@
         </div>
       </form>
     </dialog>
+    <dialog id="owner-shift-delete-dialog" aria-labelledby="owner-shift-delete-title" aria-describedby="owner-shift-delete-summary">
+      <h3 id="owner-shift-delete-title">Opravdu chcete zrušit směnu?</h3>
+      <p id="owner-shift-delete-summary"></p>
+      <div class="actions">
+        <button type="button" class="secondary" id="owner-shift-delete-cancel">Ponechat směnu</button>
+        <button type="button" class="danger-action" id="owner-shift-delete-confirm">Zrušit směnu</button>
+      </div>
+      <p class="message" id="owner-shift-delete-status" role="status"></p>
+    </dialog>
   </main>
   <dialog id="owner-pending-shifts-dialog" class="owner-pending-shifts-dialog"
     aria-labelledby="owner-pending-shifts-title" aria-describedby="owner-pending-shifts-description">
