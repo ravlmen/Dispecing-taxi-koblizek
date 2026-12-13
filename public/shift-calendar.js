@@ -213,11 +213,25 @@ export function createShiftCalendar(root, {
       const dayShifts = withShifts ? shifts.filter((shift) => (!driver || shift.driver === driver) &&
         shift.startAt < dayEnd && shift.endAt > dayStart) : [];
       const compact = compactMonth && view === 'month';
-      const entries = compact ? [] : dayShifts.map(({ driver, startAt, endAt }) => {
-        const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
-        const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
-        return element('li', label(driver, `${from}–${to}`), 'shift-chip');
-      });
+      let entries;
+      if (compact) {
+        entries = [];
+      } else if (compactMonth) {
+        const byDriver = new Map();
+        for (const shift of dayShifts) {
+          const shifts = byDriver.get(shift.driver) ?? [];
+          shifts.push(shift);
+          byDriver.set(shift.driver, shifts);
+        }
+        entries = [...byDriver].map(([username, shifts]) => element('li',
+          label(username, shifts.map((shift) => dayRange(day, shift)).join(' · ')), 'shift-chip'));
+      } else {
+        entries = dayShifts.map(({ driver, startAt, endAt }) => {
+          const from = startAt <= dayStart ? '00:00' : localMinute(startAt).slice(-5);
+          const to = endAt >= dayEnd ? '24:00' : localMinute(endAt).slice(-5);
+          return element('li', label(driver, `${from}–${to}`), 'shift-chip');
+        });
+      }
       const dayOffs = withShifts ? daysOff.filter((off) => off.day === day && (!driver || off.driver === driver)) : [];
       if (!compact && withShifts) {
         for (const off of dayOffs) {

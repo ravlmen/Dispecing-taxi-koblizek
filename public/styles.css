@@ -217,6 +217,8 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   background: #d7f0e2; color: #145942; font-size: .68rem; font-weight: 750;
   line-height: 1.35; text-align: center; overflow-wrap: anywhere;
 }
+#owner-shift-overview .shift-calendar-entries-compact { justify-items: stretch; }
+#owner-shift-overview .shift-calendar-shift-marker { text-align: start; white-space: normal; }
 .shift-calendar-shift-approved { background: #dceaff; color: #194879; }
 .shift-calendar-day-off-marker { background: #fde3e6; color: #84252d; }
 .shift-chip { border-radius: .25rem; padding: .14rem .35rem; background: #d7f0e2; color: #145942; font-size: .82rem; overflow-wrap: anywhere; }
@@ -289,6 +291,27 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 }
 .owner-day-reservations summary { font-weight: 750; cursor: pointer; scroll-margin-block: 1rem; }
 .day-reservations-content { margin-top: .65rem; }
+.owner-shift-day-list, .owner-booking-list { display: grid; gap: .75rem; list-style: none; padding: 0; margin: .75rem 0 0; }
+.owner-shift-driver-card { margin: 0; }
+.owner-shift-card-header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .35rem .75rem; }
+.owner-shift-card-header h3 { margin: 0; }
+.owner-shift-card-header > span { color: var(--dispatch-muted); font-weight: 700; }
+.owner-shift-entry-list { display: grid; gap: .45rem; list-style: none; padding: 0 !important; margin: .75rem 0 0 !important; }
+.owner-shift-entry { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .15rem .75rem; align-items: center; padding: .55rem .65rem; border: 1px solid var(--dispatch-border); border-radius: .5rem; background: #fff; }
+.owner-shift-entry-time { font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.owner-shift-entry-vehicle { color: var(--dispatch-muted); font-size: .9rem; }
+.owner-shift-entry button { grid-column: 2; grid-row: 1 / span 2; }
+.owner-shift-empty { margin: 0; }
+.owner-booking-list-wrap { max-height: 48rem; overflow: auto; }
+.owner-booking-list { margin-top: 0; }
+.owner-booking-card { display: grid; gap: .65rem; padding: .8rem; border: 1px solid var(--dispatch-border); border-radius: .65rem; background: #fff; overflow-wrap: anywhere; }
+.owner-booking-card-header { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem .75rem; }
+.owner-booking-card-header h3 { margin: 0; font-size: 1rem; }
+.owner-booking-details { display: grid; gap: .35rem; margin: 0; }
+.owner-booking-details .day-booking-info-row { grid-template-columns: minmax(6rem, .3fr) minmax(0, 1fr); padding: .4rem .55rem; }
+.owner-booking-address { display: grid; gap: .35rem; }
+.owner-booking-actions { display: flex; flex-wrap: wrap; gap: .4rem; }
+.owner-booking-actions .move-booking-action { margin-inline-start: 0; }
 .day-hours { margin-top: .65rem; max-height: 34rem; overflow: auto; border: 1px solid var(--dispatch-border); border-radius: .5rem; }
 .day-hours:focus-visible { outline: 2px solid #946600; outline-offset: 2px; }
 .day-timeline {

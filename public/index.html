@@ -219,7 +219,7 @@
             <h2 id="owner-calendar-title">Kalendář směn zaměstnanců</h2>
             <button type="button" class="secondary" id="refresh-owner-shifts">Obnovit kalendář</button>
           </div>
-          <p>V měsíci vidíte počet řidičů ve směně. Kliknutím na den zobrazíte zaměstnance a časy jejich směn.</p>
+          <p>V měsíci vidíte jména řidičů ve směně. Kliknutím na den zobrazíte směny přehledně podle zaměstnanců.</p>
           <section class="owner-workspace-card" aria-labelledby="shift-requests-title">
             <h3 id="shift-requests-title">Žádosti o směny</h3>
             <p>Žádosti neblokují auto ani neotevírají termíny. Při schválení se dostupnost auta a rezervace zkontrolují znovu.</p>
@@ -290,19 +290,14 @@
           <p class="message" id="owner-status" role="status"></p>
           <p class="message" id="move-booking-result" role="status"></p>
           <details class="owner-workspace-card">
-            <summary>Tabulkový přehled všech rezervací</summary>
+            <summary>Seznam všech rezervací</summary>
             <div class="account">
               <h3 id="all-bookings-title">Všechny rezervace</h3>
               <button type="button" class="secondary" id="refresh">Obnovit přehled</button>
             </div>
             <p>Rezervace jsou seřazené podle času vyzvednutí.</p>
-            <div class="table-wrap" role="region" aria-label="Tabulka rezervací" tabindex="0">
-              <table>
-                <thead>
-                <tr><th scope="col">Č.</th><th scope="col">Zdroj objednávky</th><th scope="col">Vyzvednutí</th><th scope="col">Řidič</th><th scope="col">Zákazník</th><th scope="col">Telefon</th><th scope="col">Odkud</th><th scope="col">Kam</th><th scope="col">Původní kalkulace</th><th scope="col">Platba</th><th scope="col">Odhad návratu</th><th scope="col">Odvezl/a</th><th scope="col">Přidělení / akce</th></tr>
-                </thead>
-                <tbody id="booking-list"></tbody>
-              </table>
+            <div class="owner-booking-list-wrap" role="region" aria-label="Seznam všech rezervací" tabindex="0">
+              <ul id="booking-list" class="owner-booking-list"></ul>
             </div>
           </details>
         </section>
