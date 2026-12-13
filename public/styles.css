@@ -115,7 +115,7 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .capacity-own { border-color: #2660a3; background: #e8f1fc; color: #194879; }
 .capacity-other { border-color: #aa6311; background: #fff1dc; color: #633d0e; }
 .capacity-request-pending { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
-.capacity-request-draft { border-color: #946600; background: #fff6d8; color: #574000; }
+.capacity-request-draft { border-color: #6941a5; background: #efe6fa; color: #452068; }
 .capacity-unavailable, .capacity-warning { border-color: #a4262c; background: #fbe9e9; color: #7a1d23; }
 .capacity-warning { border-left: .3rem solid; padding: .45rem .6rem; }
 .capacity-current { font-weight: 750; }
