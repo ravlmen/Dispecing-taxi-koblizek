@@ -772,6 +772,7 @@ test('fleet calendar shows each permitted car, colleagues and free gaps across d
     { startAt: '2027-01-05T17:00:00.000Z', endAt: '2027-01-05T19:00:00.000Z' },
     { startAt: '2027-01-05T20:00:00.000Z', endAt: '2027-01-05T23:00:00.000Z' },
   ]);
+  assert.deepEqual(days['2027-01-05'].vehicles.map(({ id }) => id), ['car-1', 'car-2']);
   assert.deepEqual(days['2027-01-05'].vehicles.find(({ id }) => id === 'car-2').free,
     [{ startAt: '2027-01-04T23:00:00.000Z', endAt: '2027-01-05T23:00:00.000Z' }]);
   assert.deepEqual(days['2027-01-06'].vehicles[0].free,

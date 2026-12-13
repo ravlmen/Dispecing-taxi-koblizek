@@ -51,6 +51,20 @@ export function calendarPeriod(day, view) {
   return { start: day, end: shiftDay(day) };
 }
 
+export function dayRange(day, { startAt, endAt }) {
+  const dayStart = pragueInstants(`${day}T00:00`)[0];
+  const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
+  const formatTime = (instant) => {
+    const local = localMinute(instant);
+    const choices = pragueInstants(local);
+    const suffix = choices.length > 1 ? (instant === choices[0] ? ' (letní)' : ' (zimní)') : '';
+    return `${local.slice(-5)}${suffix}`;
+  };
+  const from = startAt < dayStart ? '00:00' : formatTime(startAt);
+  const to = endAt >= dayEnd ? '24:00' : formatTime(endAt);
+  return `${startAt < dayStart ? '← ' : ''}${from}–${to}${endAt > dayEnd ? ' →' : ''}`;
+}
+
 export function pragueInstants(value) {
   return [120, 60].map((offset) => addMinutes(`${value}:00.000Z`, -offset))
     .filter((at) => localMinute(at) === value);

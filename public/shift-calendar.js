@@ -1,4 +1,4 @@
-import { calendarPeriod, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+import { calendarPeriod, dayRange, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
 
 const utcDate = (day) => new Date(`${day}T00:00:00Z`);
 const formatter = (options) => new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: 'UTC' });
@@ -232,21 +232,19 @@ export function createShiftCalendar(root, {
           const item = element('li', '', 'driver-fleet-vehicle');
           const heading = element('strong', `${vehicle.name} · ${vehicle.plate}`);
           item.append(heading);
-          if (!vehicle.permitted) item.append(element('span', 'Není povolené', 'driver-fleet-notice'));
+          if (!vehicle.permitted) {
+            const ownShift = vehicle.shifts.some(({ own }) => own);
+            const notice = ownShift ? 'Tato směna je na autě, které nyní nemáte povolené.'
+              : 'Kolegovo auto · není vám přidělené.';
+            item.append(element('span', notice, 'driver-fleet-notice'));
+          }
           if (vehicle.unavailable) item.append(element('span', 'Mimo provoz', 'driver-fleet-entry capacity-unavailable'));
           const times = [
             ...vehicle.shifts.map((shift) => ({ ...shift, kind: shift.own ? 'own' : 'other' })),
             ...vehicle.free.map((interval) => ({ ...interval, kind: 'free' })),
           ].sort((a, b) => a.startAt.localeCompare(b.startAt));
-          const time = (instant, endBoundary) => {
-            if (instant <= dayStart) return '00:00';
-            if (endBoundary && instant >= dayEnd) return '24:00';
-            const local = localMinute(instant);
-            const choices = pragueInstants(local);
-            return local.slice(-5) + (choices.length > 1 ? (instant === choices[0] ? ' (letní)' : ' (zimní)') : '');
-          };
           for (const entry of times) {
-            const range = `${time(entry.startAt, false)}–${time(entry.endAt, true)}`;
+            const range = dayRange(day, entry);
             const text = entry.kind === 'free' ? `Volno ${range}` : entry.kind === 'own'
               ? `Moje ${range}` : `${entry.name} ${range}`;
             if (entry.kind === 'free' && editable && onSelectFree) {

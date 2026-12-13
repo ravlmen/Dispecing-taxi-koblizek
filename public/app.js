@@ -1,4 +1,4 @@
-import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
 import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
 import { dispatchBases } from './dispatch-bases.js';
@@ -1337,7 +1337,13 @@ async function loadDriverCapacity(day, version, request) {
       empty.textContent = 'Ve vozovém parku nejsou žádná vozidla. Obraťte se na majitele.';
       root.append(empty);
     }
-    for (const vehicle of result.vehicles) {
+    const visibleVehicles = result.vehicles.filter((vehicle) => vehicle.permitted || vehicle.shifts.length);
+    if (result.vehicles.length && !visibleVehicles.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'Nemáte povolené žádné auto. Obraťte se na majitele.';
+      root.append(empty);
+    }
+    for (const vehicle of visibleVehicles) {
       const section = document.createElement('section');
       section.className = 'capacity-vehicle';
       const heading = document.createElement('h4');
@@ -1345,7 +1351,9 @@ async function loadDriverCapacity(day, version, request) {
       section.append(heading);
       if (!vehicle.permitted) {
         const status = document.createElement('p');
-        status.textContent = 'Toto auto nemáte povolené.';
+        status.textContent = vehicle.shifts.some(({ own }) => own)
+          ? 'Tato směna je na autě, které nyní nemáte povolené.'
+          : 'Kolegovo auto · není vám přidělené.';
         section.append(status);
       }
       if (vehicle.unavailable) {
@@ -1375,7 +1383,7 @@ async function loadDriverCapacity(day, version, request) {
         row.className = `capacity-entry capacity-${entry.kind}`;
         const label = entry.kind === 'free' ? 'Volné pro mou směnu'
           : entry.kind === 'own' ? 'Moje směna · plán' : `Směna: ${entry.name} · plán`;
-        row.textContent = `${label} · ${formatRange(entry)}`;
+        row.textContent = `${label} · ${dayRange(day, entry)}`;
         if (entry.kind === 'free') {
           row.dataset.freeStart = entry.startAt;
           row.dataset.freeEnd = entry.endAt;
@@ -1398,15 +1406,43 @@ async function loadDriverCapacity(day, version, request) {
       heading.textContent = area.name;
       section.append(heading);
       const colleagues = document.createElement('p');
-      colleagues.textContent = area.shifts.length
-        ? `Schválené směny kolegů: ${area.shifts.map((shift) => `${shift.name} · ${formatRange(shift)}`).join('; ')}`
-        : 'Ve vybraný den nemají kolegové s povolením pro tuto oblast schválenou směnu.';
+      colleagues.textContent = 'Schválené směny kolegů';
       section.append(colleagues);
+      if (area.shifts.length) {
+        const list = document.createElement('ul');
+        list.className = 'capacity-schedule-list';
+        for (const shift of area.shifts) {
+          const item = document.createElement('li');
+          item.className = 'capacity-schedule-item capacity-other';
+          const name = document.createElement('strong');
+          name.textContent = shift.name;
+          const time = document.createElement('span');
+          time.textContent = dayRange(day, shift);
+          item.append(name, time);
+          list.append(item);
+        }
+        section.append(list);
+      } else {
+        const empty = document.createElement('p');
+        empty.textContent = 'Žádný kolega tu tento den nemá schválenou směnu.';
+        section.append(empty);
+      }
       if (area.pending.length) {
-        const pending = document.createElement('p');
-        pending.textContent = `Čekající žádosti kolegů (auto nezabírají): ${area.pending.map((shift) =>
-          `${shift.name} · ${formatRange(shift)}`).join('; ')}`;
-        section.append(pending);
+        const pendingHeading = document.createElement('p');
+        pendingHeading.textContent = 'Čekající žádosti kolegů (auto zatím nezabírají)';
+        const list = document.createElement('ul');
+        list.className = 'capacity-schedule-list';
+        for (const shift of area.pending) {
+          const item = document.createElement('li');
+          item.className = 'capacity-schedule-item capacity-pending';
+          const name = document.createElement('strong');
+          name.textContent = shift.name;
+          const time = document.createElement('span');
+          time.textContent = dayRange(day, shift);
+          item.append(name, time);
+          list.append(item);
+        }
+        section.append(pendingHeading, list);
       }
       root.append(section);
     }
