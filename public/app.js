@@ -26,12 +26,18 @@ const driverDayReservationsTitle = driverDayReservations.querySelector('summary'
 const driverDayReservationsContent = driverDayReservations.querySelector('.day-reservations-content');
 const dayAvailabilityForm = byId('day-availability');
 const dayAvailabilityDialog = byId('day-availability-dialog');
+const dialogCapacitySection = byId('dialog-capacity-section');
 const closeDayAvailability = byId('close-day-availability');
 let availabilityEditorVersion = 0;
 const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
 const quickShift = byId('quick-shift');
 const quickShiftRows = byId('quick-shift-rows');
+const quickShiftLegend = byId('quick-shift-legend');
+const quickShiftSelectionText = byId('quick-shift-selection');
+const quickShiftHelp = byId('quick-shift-help');
+const quickShiftSubmit = quickShift.querySelector('[type="submit"]');
+const removeDraftShift = byId('remove-draft-shift');
 let quickShiftSelections = [];
 const quickShiftSelectionsByDay = new Map();
 let quickShiftDay = '';
@@ -41,6 +47,7 @@ const shiftDraftList = byId('shift-draft-list');
 const shiftDraftSubmit = byId('submit-shift-draft');
 let shiftDraftSelections = [];
 let shiftDraftSending = false;
+let editingShiftDraftIndex = null;
 let driverShiftRequests = [];
 const showCopyShifts = byId('show-copy-shifts');
 const copyShiftsForm = byId('copy-shifts');
@@ -96,7 +103,11 @@ const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   dayMarkers: (day) => {
     const start = pragueInstants(`${day}T00:00`)[0];
     const end = pragueInstants(`${shiftDay(day)}T00:00`)[0];
-    const staged = [...shiftDraftSelections, ...quickShiftSelections,
+    const staged = [
+      ...shiftDraftSelections.flatMap((shift, index) => index === editingShiftDraftIndex ? [] : [{
+        ...shift, onClick: () => editShiftDraft(index),
+      }]),
+      ...quickShiftSelections,
       ...[...quickShiftSelectionsByDay.values()].flat()]
       .filter((shift) => shift.preview !== false && shift.startAt < end && shift.endAt > start)
       .map((shift) => ({ ...shift, kind: 'request-draft', label: 'Rozpracovaná žádost' }));
@@ -802,11 +813,11 @@ function renderShiftDraft() {
   driverShiftOverview.render();
 }
 
-function addShiftsToDraft(selections) {
-  if (shiftDraftSelections.length + selections.length > maxShiftRequestItems) {
+function sortAndValidateShiftDraft(selections) {
+  if (selections.length > maxShiftRequestItems) {
     throw new Error(`V jedné žádosti lze vybrat nejvýše ${maxShiftRequestItems} směn.`);
   }
-  const next = [...shiftDraftSelections, ...selections].sort((a, b) => a.startAt.localeCompare(b.startAt));
+  const next = [...selections].sort((a, b) => a.startAt.localeCompare(b.startAt));
   let latestEnd = '';
   for (const entry of next) {
     if (latestEnd && entry.startAt < latestEnd) {
@@ -814,7 +825,11 @@ function addShiftsToDraft(selections) {
     }
     if (entry.endAt > latestEnd) latestEnd = entry.endAt;
   }
-  shiftDraftSelections = next;
+  return next;
+}
+
+function addShiftsToDraft(selections) {
+  shiftDraftSelections = sortAndValidateShiftDraft([...shiftDraftSelections, ...selections]);
   renderShiftDraft();
 }
 
@@ -1305,6 +1320,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('shift-request-list').replaceChildren();
   shiftDraftSelections = [];
   shiftDraftSending = false;
+  editingShiftDraftIndex = null;
   driverShiftRequests = [];
   quickShiftSelections = [];
   quickShiftSelectionsByDay.clear();
@@ -1674,6 +1690,50 @@ function loadDayAvailability(day, shifts, availability) {
   dayAvailabilityForm.hidden = false;
 }
 
+function finishShiftDraftEdit() {
+  if (editingShiftDraftIndex === null) return;
+  const day = quickShiftDay;
+  editingShiftDraftIndex = null;
+  quickShiftSelections = quickShiftSelectionsByDay.get(day) ?? [];
+  quickShiftSelectionsByDay.delete(day);
+  renderQuickShiftSelections();
+  driverShiftOverview.render();
+}
+
+function editShiftDraft(index) {
+  if (shiftDraftSending) return;
+  const selection = shiftDraftSelections[index];
+  if (!selection) return;
+  if (quickShiftDay && quickShiftSelections.length) {
+    quickShiftSelectionsByDay.set(quickShiftDay, quickShiftSelections);
+  }
+  const day = localDay(selection.startAt);
+  availabilityEditorVersion += 1;
+  quickShiftSelectionVersion += 1;
+  editingShiftDraftIndex = index;
+  quickShiftDay = day;
+  quickShiftSelections = [{
+    ...selection,
+    freeStartAt: selection.freeStartAt ?? selection.startAt,
+    freeEndAt: selection.freeEndAt ?? selection.endAt,
+    from: localMinute(selection.startAt).slice(-5),
+    to: localMinute(selection.endAt).slice(-5),
+    preview: true,
+  }];
+  dayAvailabilityDialog.dataset.day = day;
+  byId('day-availability-title').textContent = `Upravit žádost · ${day.split('-').reverse().join('. ')}`;
+  dialogCapacitySection.hidden = true;
+  dayAvailabilityForm.hidden = true;
+  showCopyShifts.hidden = true;
+  copyShiftsForm.hidden = true;
+  message('day-availability-status');
+  renderQuickShiftSelections();
+  message('quick-shift-status');
+  if (!dayAvailabilityDialog.open) dayAvailabilityDialog.showModal();
+  quickShiftRows.querySelector('.quick-shift-row input')?.focus();
+  driverShiftOverview.render();
+}
+
 async function openDayAvailability(day, selection) {
   const request = ++availabilityEditorVersion;
   const selectionVersion = ++quickShiftSelectionVersion;
@@ -1684,6 +1744,7 @@ async function openDayAvailability(day, selection) {
   quickShiftSelections = quickShiftSelectionsByDay.get(day) ?? [];
   quickShiftSelectionsByDay.delete(day);
   quickShiftDay = day;
+  dialogCapacitySection.hidden = false;
   renderQuickShiftSelections();
   dayAvailabilityDialog.dataset.day = day;
   message('quick-shift-status', quickShiftSelections.length
@@ -1728,6 +1789,17 @@ async function openDayAvailability(day, selection) {
 
 function renderQuickShiftSelections() {
   quickShiftRows.replaceChildren();
+  const editing = editingShiftDraftIndex !== null;
+  quickShiftLegend.textContent = editing ? 'Upravit rozpracovaný úsek' : 'Přidat směnu z vybraného volného času';
+  quickShiftSelectionText.textContent = editing
+    ? 'Upravte čas tohoto úseku, nebo ho odeberte z rozpracované žádosti.'
+    : 'Vyberte jeden nebo více volných časů. Každý úsek můžete upravit nebo odebrat.';
+  quickShiftHelp.textContent = editing
+    ? 'Změny se projeví v návrhu a ještě neodešlou majiteli. Čas zůstane uvnitř původně vybraného volného okna.'
+    : 'Konec dne je 00:00. Přidání úseků do žádosti je zatím neodesílá. Kliknutím na fialový úsek v kalendáři ho můžete upravit nebo odebrat. Auto je orientační; dostupnost se znovu ověří při odeslání a schválení majitelem.';
+  quickShiftSubmit.textContent = editingShiftDraftIndex === null
+    ? 'Přidat vybrané úseky do žádosti' : 'Uložit změny';
+  removeDraftShift.hidden = editingShiftDraftIndex === null;
   quickShiftSelections.forEach((selection, index) => {
     const row = document.createElement('div');
     row.className = 'availability-row quick-shift-row';
@@ -1764,6 +1836,7 @@ function renderQuickShiftSelections() {
     remove.type = 'button';
     remove.className = 'secondary';
     remove.textContent = 'Odebrat';
+    remove.hidden = editingShiftDraftIndex !== null;
     remove.setAttribute('aria-label', `Odebrat vybraný úsek ${index + 1}`);
     remove.addEventListener('click', () => {
       quickShiftSelections.splice(index, 1);
@@ -1815,6 +1888,15 @@ byId('dialog-capacity').addEventListener('click', (event) => {
 });
 
 closeDayAvailability.addEventListener('click', () => dayAvailabilityDialog.close());
+removeDraftShift.addEventListener('click', () => {
+  if (editingShiftDraftIndex === null || shiftDraftSending) return;
+  shiftDraftSelections.splice(editingShiftDraftIndex, 1);
+  finishShiftDraftEdit();
+  renderShiftDraft();
+  message('shift-draft-status', 'Úsek byl odebrán z rozpracované žádosti.');
+  dayAvailabilityDialog.close();
+});
+dayAvailabilityDialog.addEventListener('close', finishShiftDraftEdit);
 dayAvailabilityDialog.addEventListener('cancel', (event) => {
   if (closeDayAvailability.disabled) event.preventDefault();
 });
@@ -2218,17 +2300,39 @@ bindForm('quick-shift', async () => {
         startAt: selection.freeStartAt, endAt: selection.freeEndAt,
       });
       if (Date.parse(interval.startAt) <= Date.now()) throw new Error('Začátek směny musí být v budoucnosti.');
-      return { ...interval, vehicleId: selection.vehicleId, vehicleName: selection.vehicleName };
+      return {
+        ...interval,
+        vehicleId: selection.vehicleId,
+        vehicleName: selection.vehicleName,
+        freeStartAt: selection.freeStartAt,
+        freeEndAt: selection.freeEndAt,
+      };
     });
   } catch (error) {
     showError('quick-shift-status', error);
     return;
   }
-  try {
-    addShiftsToDraft(additions);
-  } catch (error) {
-    showError('quick-shift-status', error);
+  if (editingShiftDraftIndex !== null) {
+    const updated = [...shiftDraftSelections];
+    updated[editingShiftDraftIndex] = additions[0];
+    try {
+      shiftDraftSelections = sortAndValidateShiftDraft(updated);
+    } catch (error) {
+      showError('quick-shift-status', error);
+      return;
+    }
+    finishShiftDraftEdit();
+    renderShiftDraft();
+    message('shift-draft-status', 'Úsek byl upraven v rozpracované žádosti.');
+    dayAvailabilityDialog.close();
     return;
+  } else {
+    try {
+      addShiftsToDraft(additions);
+    } catch (error) {
+      showError('quick-shift-status', error);
+      return;
+    }
   }
   quickShiftSelectionsByDay.delete(day);
   quickShiftSelections = [];

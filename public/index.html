@@ -121,7 +121,7 @@
             <button type="button" class="secondary" id="close-day-availability" autofocus>Zavřít</button>
           </div>
           <p class="message" id="day-availability-status" role="status"></p>
-        <section aria-labelledby="dialog-capacity-title">
+        <section id="dialog-capacity-section" aria-labelledby="dialog-capacity-title">
           <h4 id="dialog-capacity-title">Auta a směny ve vybraný den</h4>
           <p>U povoleného auta vyberte volný čas a přidejte ho do připravené žádosti. Můžete přidat více úseků nebo dnů a odeslat je společně. Navržený začátek a konec si můžete zkrátit.</p>
           <div id="dialog-capacity"></div>
@@ -129,11 +129,12 @@
         </section>
         <form id="quick-shift" class="day-availability" hidden>
           <fieldset>
-            <legend>Přidat směnu z vybraného volného času</legend>
+            <legend id="quick-shift-legend">Přidat směnu z vybraného volného času</legend>
             <p id="quick-shift-selection">Vyberte jeden nebo více volných časů. Každý úsek můžete upravit nebo odebrat.</p>
             <div id="quick-shift-rows"></div>
-            <p>Konec dne je 00:00. Přidání úseků do žádosti je zatím neodesílá. Auto je orientační; dostupnost se znovu ověří při odeslání a schválení majitelem.</p>
+            <p id="quick-shift-help">Konec dne je 00:00. Přidání úseků do žádosti je zatím neodesílá. Kliknutím na fialový úsek v kalendáři ho můžete upravit nebo odebrat. Auto je orientační; dostupnost se znovu ověří při odeslání a schválení majitelem.</p>
             <button type="submit">Přidat vybrané úseky do žádosti</button>
+            <button type="button" class="secondary" id="remove-draft-shift" hidden>Odebrat tento úsek z žádosti</button>
           </fieldset>
           <p class="message" id="quick-shift-status" role="status"></p>
         </form>

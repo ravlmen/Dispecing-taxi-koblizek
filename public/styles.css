@@ -242,6 +242,9 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
 .driver-fleet-entry { display: block; width: 100%; padding: .25rem .3rem; border: 0; border-radius: .25rem; text-align: left; font-size: .73rem; line-height: 1.25; overflow-wrap: anywhere; }
 .driver-fleet-select { cursor: pointer; text-decoration: underline; }
 .driver-fleet-select:hover { box-shadow: inset 0 0 0 2px #227047; }
+.driver-fleet-marker-action { cursor: pointer; font-family: inherit; }
+.driver-fleet-marker-action:hover { filter: brightness(.96); }
+.driver-fleet-marker-action:focus-visible { outline: 2px solid #452068; outline-offset: 1px; }
 .driver-fleet-notice { color: #46596f; font-size: .73rem; }
 .shift-calendar-more-mobile { display: none; }
 .dispatch-address { position: relative; display: grid; gap: .3rem; min-width: 0; }

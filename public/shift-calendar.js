@@ -267,10 +267,18 @@ export function createShiftCalendar(root, {
           list.append(item);
         }
         for (const markerInfo of dayMarkers(day)) {
-          const marker = element('li', `${markerInfo.label} · ${dayRange(day, markerInfo)}`,
-            `driver-fleet-entry capacity-${markerInfo.kind}`);
-          marker.title = marker.textContent;
-          list.append(marker);
+          const text = `${markerInfo.label} · ${dayRange(day, markerInfo)}`;
+          if (markerInfo.onClick) {
+            const item = element('li');
+            const marker = button(text, `${text}. Kliknutím upravíte nebo odeberete úsek.`);
+            marker.className = `driver-fleet-entry capacity-${markerInfo.kind} driver-fleet-marker-action`;
+            marker.title = text;
+            marker.addEventListener('click', markerInfo.onClick);
+            item.append(marker);
+            list.append(item);
+          } else {
+            list.append(element('li', text, `driver-fleet-entry capacity-${markerInfo.kind}`));
+          }
         }
       } else if (compact) {
         list.classList.add('shift-calendar-entries-compact');
