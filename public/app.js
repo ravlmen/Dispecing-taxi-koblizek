@@ -13,6 +13,10 @@ const ownerPendingCount = byId('owner-pending-shifts-count');
 const ownerPendingClose = byId('owner-pending-shifts-close');
 const ownerPendingOpen = byId('owner-pending-shifts-open');
 const ownerPendingDismiss = byId('owner-pending-shifts-dismiss');
+const driverShiftApprovalDialog = byId('driver-shift-approval-dialog');
+const driverShiftApprovalList = byId('driver-shift-approval-list');
+const driverShiftApprovalClose = byId('driver-shift-approval-close');
+const driverShiftApprovalOpen = byId('driver-shift-approval-open');
 let user = null;
 let sessionReady = false;
 let accountVersion = 0;
@@ -21,6 +25,13 @@ let ownerPendingPollToken = 0;
 let ownerPendingPollInFlight = false;
 let ownerPendingPollErrorShown = false;
 const ownerPendingSeenIds = new Set();
+let driverShiftApprovalPollTimer = null;
+let driverShiftApprovalPollToken = 0;
+let driverShiftApprovalPollInFlight = false;
+let driverShiftApprovalPollErrorShown = false;
+let driverShiftApprovalUsername = '';
+const driverShiftApprovalSeenIds = new Set();
+let driverShiftApprovalQueue = [];
 let availabilityVersion = 0;
 let calendarVersion = 0;
 let ownerShiftCalendarVersion = 0;
@@ -975,6 +986,132 @@ function receiveOwnerPendingRequests(requests) {
   if (unseen.length && !ownerPendingDialog.open) ownerPendingDialog.showModal();
 }
 
+function driverShiftApprovalStorageKey(username) {
+  return `taxi-dispecink:approved-shifts:${username}`;
+}
+
+function readDriverShiftApprovalSeen(username) {
+  try {
+    return new Set((localStorage.getItem(driverShiftApprovalStorageKey(username)) ?? '').split('\n').filter(Boolean));
+  } catch (error) {
+    console.warn('Oznámení o schválených směnách nelze uložit v tomto prohlížeči.', error);
+    return new Set();
+  }
+}
+
+function saveDriverShiftApprovalSeen() {
+  if (!driverShiftApprovalUsername) return;
+  try {
+    localStorage.setItem(driverShiftApprovalStorageKey(driverShiftApprovalUsername),
+      [...driverShiftApprovalSeenIds].slice(-200).join('\n'));
+  } catch (error) {
+    console.warn('Oznámení o schválených směnách nelze uložit v tomto prohlížeči.', error);
+  }
+}
+
+function renderDriverShiftApprovalDialog() {
+  driverShiftApprovalList.replaceChildren();
+  for (const notification of driverShiftApprovalQueue) {
+    const item = document.createElement('li');
+    item.className = 'driver-shift-approval-item';
+    const heading = document.createElement('h3');
+    heading.textContent = notification.kind === 'partial-approved'
+      ? 'Část žádosti byla schválena' : 'Žádost o směnu byla schválena';
+    item.append(heading);
+    if (notification.kind === 'partial-approved') {
+      const partial = document.createElement('p');
+      partial.textContent = 'Ostatní úseky žádosti ještě čekají na rozhodnutí.';
+      item.append(partial);
+    }
+    const shifts = document.createElement('ul');
+    for (const shift of notification.shifts) shifts.append(listItem(formatRange(shift)));
+    item.append(shifts);
+    driverShiftApprovalList.append(item);
+  }
+}
+
+function receiveDriverShiftApprovals(requests) {
+  const activeIds = new Set(driverShiftApprovalQueue.map(({ notificationId }) => notificationId));
+  const unseen = requests.flatMap((request) => {
+    const notifications = request.payload?.driverNotifications;
+    return Array.isArray(notifications) ? notifications
+      .filter(({ id, kind }) => id && ['approved', 'partial-approved'].includes(kind))
+      .map((notification) => ({ ...notification, notificationId: `${request.id}:${notification.id}` })) : [];
+  }).filter(({ notificationId }) =>
+    !driverShiftApprovalSeenIds.has(notificationId) && !activeIds.has(notificationId));
+  if (!unseen.length) return;
+  driverShiftApprovalQueue.push(...unseen);
+  renderDriverShiftApprovalDialog();
+  if (!driverShiftApprovalDialog.open) driverShiftApprovalDialog.showModal();
+}
+
+function acknowledgeDriverShiftApprovals() {
+  driverShiftApprovalQueue.forEach(({ notificationId }) => driverShiftApprovalSeenIds.add(notificationId));
+  driverShiftApprovalQueue = [];
+  saveDriverShiftApprovalSeen();
+}
+
+driverShiftApprovalDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  acknowledgeDriverShiftApprovals();
+  driverShiftApprovalDialog.close();
+});
+
+async function checkDriverShiftApprovals() {
+  if (user?.role !== 'driver' || driverShiftApprovalPollInFlight) return;
+  const token = driverShiftApprovalPollToken;
+  const version = accountVersion;
+  driverShiftApprovalPollInFlight = true;
+  try {
+    const requests = await api('shift-requests');
+    if (token !== driverShiftApprovalPollToken || version !== accountVersion || user?.role !== 'driver') return;
+    receiveDriverShiftApprovals(requests);
+    driverShiftApprovalPollErrorShown = false;
+  } catch (error) {
+    if (token === driverShiftApprovalPollToken && version === accountVersion
+        && !driverShiftApprovalPollErrorShown) {
+      driverShiftApprovalPollErrorShown = true;
+      if (error instanceof ApiError && error.status === 401) accountError('shift-status', error, version);
+      else console.error('Nepodařilo se ověřit schválení směn:', error);
+    }
+  } finally {
+    if (token === driverShiftApprovalPollToken) driverShiftApprovalPollInFlight = false;
+  }
+}
+
+function stopDriverShiftApprovalPolling() {
+  driverShiftApprovalPollToken += 1;
+  if (driverShiftApprovalPollTimer !== null) clearInterval(driverShiftApprovalPollTimer);
+  driverShiftApprovalPollTimer = null;
+  driverShiftApprovalPollInFlight = false;
+  driverShiftApprovalPollErrorShown = false;
+  driverShiftApprovalQueue = [];
+  driverShiftApprovalUsername = '';
+  driverShiftApprovalSeenIds.clear();
+  if (driverShiftApprovalDialog.open) driverShiftApprovalDialog.close();
+}
+
+function startDriverShiftApprovalPolling(username) {
+  driverShiftApprovalUsername = username;
+  driverShiftApprovalSeenIds.clear();
+  for (const id of readDriverShiftApprovalSeen(username)) driverShiftApprovalSeenIds.add(id);
+  void checkDriverShiftApprovals();
+  driverShiftApprovalPollTimer = setInterval(() => void checkDriverShiftApprovals(), 30000);
+}
+
+driverShiftApprovalClose.addEventListener('click', () => {
+  acknowledgeDriverShiftApprovals();
+  driverShiftApprovalDialog.close();
+});
+driverShiftApprovalOpen.addEventListener('click', () => {
+  acknowledgeDriverShiftApprovals();
+  driverShiftApprovalDialog.close();
+  if (location.hash !== '#ridici') location.hash = '#ridici';
+  setDriverWorkspace('shifts');
+  void loadShifts();
+  setTimeout(() => byId('shift-list').scrollIntoView({ behavior: 'smooth', block: 'center' }), 0);
+});
+
 async function checkOwnerPendingRequests() {
   if (user?.role !== 'owner' || ownerPendingPollInFlight) return;
   const token = ownerPendingPollToken;
@@ -1026,7 +1163,10 @@ ownerPendingOpen.addEventListener('click', () => {
   }, 0);
 });
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) void checkOwnerPendingRequests();
+  if (!document.hidden) {
+    void checkOwnerPendingRequests();
+    void checkDriverShiftApprovals();
+  }
 });
 
 function renderShiftDraft() {
@@ -1630,6 +1770,7 @@ byId('edit-driver-day').addEventListener('click', () => {
 
 function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   stopOwnerPendingPolling();
+  stopDriverShiftApprovalPolling();
   accountVersion += 1;
   user = nextUser;
   sessionReady = true;
@@ -1728,6 +1869,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   message('owner-booking-calendar-status');
   message('phone-status');
   if (user?.role === 'owner') startOwnerPendingPolling();
+  if (user?.role === 'driver') startDriverShiftApprovalPolling(user.username);
 }
 
 function accountError(id, error, version) {
@@ -1925,6 +2067,7 @@ async function loadShifts() {
     throw error;
   }
   if (version !== accountVersion || request !== calendarVersion) return;
+  receiveDriverShiftApprovals(allRequests);
   const { shifts, bookings, availability, requests } = calendar;
   driverShiftRequests = allRequests;
   driverShiftOverview.render();

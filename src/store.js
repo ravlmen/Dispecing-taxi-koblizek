@@ -370,6 +370,8 @@ export function openStore(filename) {
   const insertRequest = db.prepare(`INSERT INTO shift_requests (driver, kind, start_at, end_at, payload, created_at)
     VALUES (?, ?, ?, ?, ?, ?) RETURNING id`);
   const updateRequest = db.prepare(`UPDATE shift_requests SET status = ?, decided_at = ? WHERE id = ? AND status = 'pending'`);
+  const updateRequestDecision = db.prepare(`UPDATE shift_requests SET status = ?, decided_at = ?, payload = ?
+    WHERE id = ? AND status = 'pending'`);
   const updatePendingRequest = db.prepare(`UPDATE shift_requests SET start_at = ?, end_at = ?, payload = ?
     WHERE id = ? AND status = 'pending'`);
   const supersedeDayRequest = db.prepare(`UPDATE shift_requests SET status = 'withdrawn', decided_at = ?
@@ -459,6 +461,15 @@ export function openStore(filename) {
   }
 
   const requestRecord = (row) => row && { ...row, payload: JSON.parse(row.payload) };
+  const addDriverShiftNotification = (id, payload, kind, shifts, createdAt) => {
+    const notifications = Array.isArray(payload.driverNotifications) ? payload.driverNotifications : [];
+    return {
+      ...payload,
+      driverNotifications: [...notifications, {
+        id: `${id}-${notifications.length + 1}`, kind, shifts, createdAt,
+      }],
+    };
+  };
   const requestSnapshot = (driver, start, end) => daySnapshot.all(driver, end, start);
   function planFleetParts(vehicles, claims, now, extraPins = new Map()) {
     const shifts = futureVehicleShifts.all(now);
@@ -775,7 +786,11 @@ export function openStore(filename) {
         if (!allocation) return { status: 'vehicle-conflict', rollback: true };
         applyFleetPlan(allocation);
       }
-      updateRequest.run('approved', now, id);
+      const finalPayload = kind === 'add'
+        ? addDriverShiftNotification(id, payload, 'approved',
+          Array.isArray(payload.shifts) ? payload.shifts : [{ startAt: start, endAt: end }], now)
+        : payload;
+      updateRequestDecision.run('approved', now, JSON.stringify(finalPayload), id);
       return { status: 'approved' };
     }),
     decideShiftRequestItem: (id, index, action, expected, replacement, now, vehicles, claims = new Map()) => write(() => {
@@ -807,7 +822,8 @@ export function openStore(filename) {
           clearAvailability.run(request.driver, shift.endAt, shift.startAt);
           shifts.splice(index, 1);
           if (!shifts.length) {
-            updateRequest.run('approved', now, id);
+            const payload = addDriverShiftNotification(id, { ...request.payload, shifts }, 'approved', [shift], now);
+            updateRequestDecision.run('approved', now, JSON.stringify(payload), id);
             return { status: 'approved', remaining: 0 };
           }
         } else {
@@ -821,7 +837,10 @@ export function openStore(filename) {
       }
       const start = shifts.reduce((earliest, item) => item.startAt < earliest ? item.startAt : earliest, shifts[0].startAt);
       const end = shifts.reduce((latest, item) => item.endAt > latest ? item.endAt : latest, shifts[0].endAt);
-      updatePendingRequest.run(start, end, JSON.stringify({ ...request.payload, shifts }), id);
+      const payload = action === 'approve'
+        ? addDriverShiftNotification(id, { ...request.payload, shifts }, 'partial-approved', [shift], now)
+        : { ...request.payload, shifts };
+      updatePendingRequest.run(start, end, JSON.stringify(payload), id);
       return { status: action === 'edit' ? 'edited' : action === 'approve' ? 'approved' : 'rejected', remaining: shifts.length };
     }),
     addVehicleShift: (driver, start, end, vehicleId, vehicles, claims, now) => write(() => {

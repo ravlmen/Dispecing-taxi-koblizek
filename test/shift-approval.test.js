@@ -168,6 +168,11 @@ test('drivers can send multiple free intervals on several days in one approval r
   assert.equal((await decision(batch.id, true)).status, 200);
   const approved = await (await request('shifts', 'GET', undefined, driver1)).json();
   assert.deepEqual(approved.map(({ startAt, endAt }) => ({ startAt, endAt })), batch.payload.shifts);
+  const completedRequest = (await (await request('shift-requests', 'GET', undefined, driver1)).json())
+    .find(({ id }) => id === batch.id);
+  assert.deepEqual(completedRequest.payload.driverNotifications[0], {
+    id: `${batch.id}-1`, kind: 'approved', shifts: batch.payload.shifts, createdAt: now,
+  });
   assert.equal((await (await request('owner-shift-requests', 'GET', undefined, owner)).json()).length, 0);
   assert.deepEqual((await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json()).pendingShifts, []);
 });
@@ -203,6 +208,11 @@ test('owner can edit, approve and reject shifts individually in a grouped reques
   const approved = await decideItem(0, 'approve', batch.payload.shifts[0]);
   assert.equal(approved.status, 200);
   assert.deepEqual(await approved.json(), { status: 'approved', remaining: 2 });
+  let driverRequest = (await (await request('shift-requests', 'GET', undefined, driver1)).json())
+    .find(({ id }) => id === batch.id);
+  assert.deepEqual(driverRequest.payload.driverNotifications, [{
+    id: `${batch.id}-1`, kind: 'partial-approved', shifts: [batch.payload.shifts[0]], createdAt: now,
+  }]);
   let pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
   assert.equal(pending.length, 1);
   assert.deepEqual(pending[0].payload.shifts, [
@@ -222,6 +232,12 @@ test('owner can edit, approve and reject shifts individually in a grouped reques
   const approvedLast = await decideItem(0, 'approve', finalShift);
   assert.equal(approvedLast.status, 200);
   assert.deepEqual(await approvedLast.json(), { status: 'approved', remaining: 0 });
+  driverRequest = (await (await request('shift-requests', 'GET', undefined, driver1)).json())
+    .find(({ id }) => id === batch.id);
+  assert.deepEqual(driverRequest.payload.driverNotifications, [
+    { id: `${batch.id}-1`, kind: 'partial-approved', shifts: [batch.payload.shifts[0]], createdAt: now },
+    { id: `${batch.id}-2`, kind: 'approved', shifts: [finalShift], createdAt: now },
+  ]);
   pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
   assert.deepEqual(pending, []);
   assert.equal((await (await request('shifts', 'GET', undefined, driver1)).json()).length, 2);
