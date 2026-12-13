@@ -308,7 +308,16 @@ export function createShiftCalendar(root, {
           const markerInfo = compactShiftMarker({
             count: driversOnShift.length, names: namesOnShift, filtered: Boolean(driver), drivers: driversOnShift,
           });
-          const marker = element('li', markerInfo.text, 'shift-calendar-shift-marker');
+          const marker = element('li', '', 'shift-calendar-shift-marker');
+          if (markerInfo.lines) {
+            for (const { name, fullDay } of markerInfo.lines) {
+              const line = element('span', name, 'shift-calendar-owner-shift-name');
+              if (fullDay) line.append(element('sup', '*', 'shift-calendar-full-day-star'));
+              marker.append(line);
+            }
+          } else {
+            marker.textContent = markerInfo.text;
+          }
           if (markerInfo.className) marker.classList.add(markerInfo.className);
           marker.title = markerInfo.title;
           marker.setAttribute('aria-label', marker.title);

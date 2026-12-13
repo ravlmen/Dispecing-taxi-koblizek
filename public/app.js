@@ -134,9 +134,9 @@ const ownerShiftOverview = createShiftCalendar(byId('owner-shift-overview'), {
   input: ownerShiftDay, load: (from, to) => overview('owner', from, to),
   selectedDriver: () => ownerShiftDriverFilter.value,
   compactMonth: true,
-  compactMonthLabel: 'Řidiči ve směně · * celý den',
+  compactMonthLabel: 'Řidiči ve směně · červená * = celý den',
   compactShiftMarker: ({ drivers }) => ({
-    text: drivers.map(({ name, fullDay }) => `${name}${fullDay ? '*' : ''}`).join('\n'),
+    lines: drivers,
     title: `Ve směně: ${drivers.map(({ name, fullDay }) => `${name}${fullDay ? ' (celý den)' : ''}`).join(', ')}`,
   }),
   showBookings: () => false,

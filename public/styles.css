@@ -218,7 +218,9 @@ button.shift-calendar-date[aria-current="date"] { border-color: #2879c9; }
   line-height: 1.35; text-align: center; overflow-wrap: anywhere;
 }
 #owner-shift-overview .shift-calendar-entries-compact { justify-items: stretch; }
-#owner-shift-overview .shift-calendar-shift-marker { text-align: start; white-space: pre-line; }
+#owner-shift-overview .shift-calendar-shift-marker { text-align: start; white-space: normal; }
+#owner-shift-overview .shift-calendar-owner-shift-name { display: block; }
+#owner-shift-overview .shift-calendar-full-day-star { color: #b4232f; font-size: .75em; font-weight: 900; }
 .shift-calendar-shift-approved { background: #dceaff; color: #194879; }
 .shift-calendar-day-off-marker { background: #fde3e6; color: #84252d; }
 .shift-chip { border-radius: .25rem; padding: .14rem .35rem; background: #d7f0e2; color: #145942; font-size: .82rem; overflow-wrap: anywhere; }
