@@ -673,11 +673,20 @@ export function openStore(filename) {
       if (end <= now) return { status: 'expired' };
       const force = new Map();
       if (kind === 'add') {
-        if (start <= now) return { status: 'expired' };
-        if (driverConflict.get(driver, 0, end, start)) return { status: 'overlap' };
-        const inserted = insertVehicleShift.get(driver, start, end, vehicleId ?? null);
-        if (vehicleId) force.set(inserted.id, vehicleId);
-        clearAvailability.run(driver, end, start);
+        const requestedShifts = Array.isArray(payload.shifts) ? payload.shifts : [{ startAt: start, endAt: end }];
+        if (requestedShifts.some((shift) => shift.startAt <= now)) return { status: 'expired' };
+        const ordered = [...requestedShifts].sort((a, b) => a.startAt.localeCompare(b.startAt));
+        if (ordered.some((shift, index) => index > 0 && shift.startAt < ordered[index - 1].endAt)) {
+          return { status: 'overlap' };
+        }
+        if (requestedShifts.some((shift) => driverConflict.get(driver, 0, shift.endAt, shift.startAt))) {
+          return { status: 'overlap' };
+        }
+        for (const shift of requestedShifts) {
+          const inserted = insertVehicleShift.get(driver, shift.startAt, shift.endAt, vehicleId ?? null);
+          if (vehicleId) force.set(inserted.id, vehicleId);
+          clearAvailability.run(driver, shift.endAt, shift.startAt);
+        }
       } else if (kind === 'remove') {
         const current = ownerShift.get(payload.shift.id);
         if (!current || JSON.stringify(current) !== JSON.stringify(payload.shift) || current.startAt <= now) {

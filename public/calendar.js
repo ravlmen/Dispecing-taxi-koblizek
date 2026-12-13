@@ -13,6 +13,7 @@ export const addMinutes = (at, minutes) => new Date(Date.parse(at) + minutes * 6
 export const stepMinutes = 30;
 export const bookingDays = 90;
 export const maxShiftCopyDays = 31;
+export const maxShiftRequestItems = 48;
 
 export function filterOwnerBookings(bookings, driver, source) {
   return bookings.filter((booking) => (!driver || booking.driver === driver)

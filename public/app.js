@@ -1,4 +1,4 @@
-import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, localDay, localMinute, maxShiftCopyDays, maxShiftRequestItems, pragueInstants, shiftDay, shiftWithinFreeInterval } from './calendar.js';
 import { createShiftCalendar } from './shift-calendar.js';
 import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
 import { dispatchBases } from './dispatch-bases.js';
@@ -32,7 +32,13 @@ const dayAvailabilityMode = byId('day-availability-mode');
 const dayAvailabilityRows = byId('day-availability-rows');
 const quickShift = byId('quick-shift');
 let quickShiftInterval = null;
+let quickShiftVehicle = '';
 let quickShiftSelectionVersion = 0;
+const shiftDraftSection = byId('shift-draft');
+const shiftDraftList = byId('shift-draft-list');
+const shiftDraftSubmit = byId('submit-shift-draft');
+let shiftDraftSelections = [];
+let shiftDraftSending = false;
 const showCopyShifts = byId('show-copy-shifts');
 const copyShiftsForm = byId('copy-shifts');
 const copyFrom = copyShiftsForm.elements.namedItem('from');
@@ -738,9 +744,49 @@ ownerShiftDriver.addEventListener('change', () => updateOwnerVehicles(''));
 
 function requestDescription(request) {
   if (request.kind === 'remove') return `Zrušení směny ${formatRange(request)}`;
+  if (request.kind === 'add' && Array.isArray(request.payload.shifts)) {
+    const count = request.payload.shifts.length;
+    return `Nová žádost o ${count} ${count === 1 ? 'směnu' : count < 5 ? 'směny' : 'směn'}`;
+  }
   if (request.kind === 'add') return `Nová směna ${formatRange(request)}`;
   const intervals = request.payload.intervals.map(formatRange).join('; ');
   return `Změna dne ${copyDateLabel(request.payload.day)}: ${intervals || 'volno'}`;
+}
+
+function renderShiftDraft() {
+  shiftDraftList.replaceChildren();
+  shiftDraftSection.hidden = !shiftDraftSelections.length;
+  shiftDraftSubmit.disabled = shiftDraftSending || !shiftDraftSelections.length;
+  byId('clear-shift-draft').disabled = shiftDraftSending || !shiftDraftSelections.length;
+  shiftDraftSubmit.textContent = `Odeslat ${shiftDraftSelections.length} ${shiftDraftSelections.length === 1 ? 'směnu' : shiftDraftSelections.length < 5 ? 'směny' : 'směn'} ke schválení`;
+  for (const [index, selection] of shiftDraftSelections.entries()) {
+    const item = document.createElement('li');
+    item.className = 'account';
+    const text = document.createElement('span');
+    const day = localDay(selection.startAt);
+    text.textContent = `${copyDateLabel(day)} · ${selection.vehicleName} · ${dayRange(day, selection)}`;
+    const remove = calendarAction('Odebrat', () => {
+      shiftDraftSelections.splice(index, 1);
+      renderShiftDraft();
+    });
+    remove.disabled = shiftDraftSending;
+    remove.setAttribute('aria-label', `Odebrat směnu ${copyDateLabel(day)} ${dayRange(day, selection)}`);
+    item.append(text, remove);
+    shiftDraftList.append(item);
+  }
+}
+
+function addShiftToDraft(selection) {
+  if (shiftDraftSelections.length >= maxShiftRequestItems) {
+    throw new Error(`V jedné žádosti lze vybrat nejvýše ${maxShiftRequestItems} směn.`);
+  }
+  if (shiftDraftSelections.some((entry) =>
+    Date.parse(selection.startAt) < Date.parse(entry.endAt) && Date.parse(selection.endAt) > Date.parse(entry.startAt))) {
+    throw new Error('Tento čas se překrývá s jinou směnou ve vašem výběru.');
+  }
+  shiftDraftSelections.push(selection);
+  shiftDraftSelections.sort((a, b) => a.startAt.localeCompare(b.startAt));
+  renderShiftDraft();
 }
 
 function renderDriverRequests(requests, version) {
@@ -753,6 +799,11 @@ function renderDriverRequests(requests, version) {
   const labels = { pending: 'Čeká na schválení', approved: 'Schváleno', rejected: 'Zamítnuto', withdrawn: 'Staženo' };
   for (const request of requests) {
     const item = listItem(`${requestDescription(request)} · ${labels[request.status]}`);
+    if (request.kind === 'add' && Array.isArray(request.payload.shifts)) {
+      const details = document.createElement('ul');
+      for (const shift of request.payload.shifts) details.append(listItem(formatRange(shift)));
+      item.append(details);
+    }
     if (request.status === 'pending') {
       const button = calendarAction('Stáhnout žádost', () => withButton(button, async () => {
         try {
@@ -783,6 +834,11 @@ function renderOwnerRequests(requests, version) {
     const heading = document.createElement('h4');
     heading.textContent = `${request.name} · ${requestDescription(request)}`;
     section.append(heading);
+    if (request.kind === 'add' && Array.isArray(request.payload.shifts)) {
+      const details = document.createElement('ul');
+      for (const shift of request.payload.shifts) details.append(listItem(formatRange(shift)));
+      section.append(details);
+    }
     const decide = async (approved) => {
       try {
         await api('owner-shift-requests/decision', 'POST', {
@@ -1216,6 +1272,10 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('local-staff').hidden = managedStaff;
   byId('shift-list').replaceChildren();
   byId('shift-request-list').replaceChildren();
+  shiftDraftSelections = [];
+  shiftDraftSending = false;
+  renderShiftDraft();
+  message('shift-draft-status');
   byId('owner-shift-requests').replaceChildren();
   byId('fleet-status').replaceChildren();
   byId('owner-assignments-list').replaceChildren();
@@ -1578,6 +1638,7 @@ async function openDayAvailability(day, selection) {
   dayAvailabilityDialog.dataset.day = day;
   quickShift.hidden = true;
   quickShiftInterval = null;
+  quickShiftVehicle = '';
   message('quick-shift-status');
   showCopyShifts.hidden = true;
   showCopyShifts.setAttribute('aria-expanded', 'false');
@@ -1626,11 +1687,13 @@ function selectQuickShift(interval, vehicle) {
     return;
   }
   quickShiftInterval = interval;
+  quickShiftVehicle = vehicle;
   quickShift.elements.namedItem('from').value = localMinute(start).slice(-5);
   quickShift.elements.namedItem('to').value = localMinute(interval.endAt).slice(-5);
   byId('quick-shift-selection').textContent = `${vehicle} · ${formatRange(interval)}`;
   quickShift.hidden = false;
   message('quick-shift-status');
+  message('day-availability-status');
   quickShift.elements.namedItem('from').focus();
 }
 
@@ -2032,7 +2095,6 @@ byId('add-availability-range').addEventListener('click', () => {
   updateDayAvailability();
 });
 bindForm('quick-shift', async (form) => {
-  const version = accountVersion;
   const day = dayAvailabilityDialog.dataset.day;
   if (!quickShiftInterval) {
     message('quick-shift-status', 'Nejdříve vyberte volný čas u auta.', true);
@@ -2047,34 +2109,64 @@ bindForm('quick-shift', async (form) => {
     showError('quick-shift-status', error);
     return;
   }
-  closeDayAvailability.disabled = true;
-  dayAvailabilityForm.querySelector('[type="submit"]').disabled = true;
-  showCopyShifts.disabled = true;
-  copyShiftsForm.querySelector('button').disabled = true;
-  message('quick-shift-status', 'Odesílám žádost…');
-  let notice;
   try {
-    notice = await api('shifts', 'POST', { ...interval, freeVehicleId: quickShiftInterval.vehicleId });
+    addShiftToDraft({
+      ...interval,
+      vehicleId: quickShiftInterval.vehicleId,
+      vehicleName: quickShiftVehicle,
+    });
   } catch (error) {
-    accountError('quick-shift-status', error, version);
+    showError('quick-shift-status', error);
+    return;
+  }
+  quickShiftInterval = null;
+  quickShiftVehicle = '';
+  quickShift.hidden = true;
+  form.reset();
+  message('day-availability-status',
+    'Úsek je připravený. Můžete přidat další volný čas nebo den; žádosti odešlete společně až nakonec.');
+});
+
+shiftDraftSubmit.addEventListener('click', async () => {
+  if (!shiftDraftSelections.length || shiftDraftSending) return;
+  const version = accountVersion;
+  const selected = [...shiftDraftSelections];
+  shiftDraftSending = true;
+  renderShiftDraft();
+  message('shift-draft-status', 'Ověřuji vybrané časy a odesílám žádost…');
+  let request;
+  try {
+    request = await api('shifts', 'POST', {
+      shifts: selected.map(({ startAt, endAt, vehicleId }) => ({
+        startAt, endAt, freeVehicleId: vehicleId,
+      })),
+    });
+  } catch (error) {
+    if (version === accountVersion) accountError('shift-draft-status', error, version);
     return;
   } finally {
-    closeDayAvailability.disabled = false;
-    dayAvailabilityForm.querySelector('[type="submit"]').disabled = false;
-    showCopyShifts.disabled = false;
-    copyShiftsForm.querySelector('button').disabled = false;
+    shiftDraftSending = false;
+    renderShiftDraft();
   }
   if (version !== accountVersion) return;
-  quickShiftInterval = null;
-  quickShift.hidden = true;
-  const saved = `Žádost o směnu čeká na schválení.${notice?.smsWarning ? ` ${notice.smsWarning}` : ''}`;
-  message('day-availability-status', saved, Boolean(notice?.smsWarning));
+  shiftDraftSelections = [];
+  driverDay.value = localDay(selected[0].startAt);
+  renderShiftDraft();
+  const count = selected.length;
+  message('shift-draft-status',
+    `Žádost s ${count} ${count === 1 ? 'navrženou směnou' : 'navrženými směnami'} odeslána majiteli.${request?.smsWarning ? ` ${request.smsWarning}` : ''}`,
+    Boolean(request?.smsWarning));
   try {
     await loadShifts();
   } catch (error) {
     accountError('shift-status', error, version);
-    if (version === accountVersion) message('day-availability-status', `${saved} Přehled se nepodařilo obnovit.`, true);
   }
+});
+byId('clear-shift-draft').addEventListener('click', () => {
+  if (shiftDraftSending) return;
+  shiftDraftSelections = [];
+  renderShiftDraft();
+  message('shift-draft-status');
 });
 bindForm('day-availability', async () => {
   const date = dayAvailabilityDialog.dataset.day;

@@ -128,6 +128,74 @@ test('requests do not create shifts until the owner approves an assigned free ve
   assert.deepEqual(calendar.drivers.flatMap(({ shifts }) => shifts.map(({ vehicleId }) => vehicleId)).sort(), ['car-1', 'car-2']);
 });
 
+test('drivers can send multiple free intervals on several days in one approval request', async (t) => {
+  const { request, owner, driver1, decision, messages } = await setup(t);
+  const overlap = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: '2027-01-05T09:00:00.000Z', endAt: '2027-01-05T12:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-05T11:00:00.000Z', endAt: '2027-01-05T14:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  assert.equal(overlap.status, 400);
+  const response = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: '2027-01-05T09:00:00.000Z', endAt: '2027-01-05T12:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-05T14:00:00.000Z', endAt: '2027-01-05T17:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-07T09:00:00.000Z', endAt: '2027-01-07T12:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  assert.equal(response.status, 201);
+  const batch = await response.json();
+  assert.equal(batch.status, 'pending');
+  assert.equal(batch.payload.shifts.length, 3);
+  assert.equal(messages.length, 1);
+  assert.match(messages[0].text, /žádost o 3 směny/);
+  assert.deepEqual(await (await request('shifts', 'GET', undefined, driver1)).json(), []);
+  const pending = await (await request('owner-shift-requests', 'GET', undefined, owner)).json();
+  assert.equal(pending.length, 1);
+  const firstDay = await (await request('driver-calendar?date=2027-01-05', 'GET', undefined, driver1)).json();
+  assert.equal(firstDay.requests.length, 1);
+  const emptyDay = await (await request('driver-calendar?date=2027-01-06', 'GET', undefined, driver1)).json();
+  assert.equal(emptyDay.requests.length, 0);
+  assert.equal((await decision(batch.id, true)).status, 200);
+  const approved = await (await request('shifts', 'GET', undefined, driver1)).json();
+  assert.deepEqual(approved.map(({ startAt, endAt }) => ({ startAt, endAt })), batch.payload.shifts);
+  assert.equal((await (await request('owner-shift-requests', 'GET', undefined, owner)).json()).length, 0);
+});
+
+test('a stale free interval rejects a multi-day request without creating a partial request', async (t) => {
+  const { request, owner, driver1, driver2, submit, decision } = await setup(t);
+  const other = await (await submit(driver2)).json();
+  assert.equal((await decision(other.id, true, 'car-1')).status, 200);
+  const response = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: startAt, endAt: endAt, freeVehicleId: 'car-1' },
+      { startAt: '2027-01-06T09:00:00.000Z', endAt: '2027-01-06T12:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  assert.equal(response.status, 409);
+  assert.deepEqual(await (await request('shifts', 'GET', undefined, driver1)).json(), []);
+  assert.deepEqual(await (await request('owner-shift-requests', 'GET', undefined, owner)).json(), []);
+});
+
+test('approving a grouped request is atomic when one selected shift is no longer coverable', async (t) => {
+  const { request, owner, driver1, driver2, submit, decision, vehicles } = await setup(t);
+  vehicles[1].employees = [];
+  const batchResponse = await request('shifts', 'POST', {
+    shifts: [
+      { startAt: '2027-01-05T12:00:00.000Z', endAt: '2027-01-05T14:00:00.000Z', freeVehicleId: 'car-1' },
+      { startAt: '2027-01-05T16:00:00.000Z', endAt: '2027-01-05T18:00:00.000Z', freeVehicleId: 'car-1' },
+    ],
+  }, driver1);
+  const batch = await batchResponse.json();
+  assert.equal(batchResponse.status, 201);
+  const other = await (await submit(driver2)).json();
+  assert.equal((await decision(other.id, true, 'car-1')).status, 200);
+  assert.equal((await decision(batch.id, true)).status, 409);
+  assert.deepEqual(await (await request('shifts', 'GET', undefined, driver1)).json(), []);
+  assert.equal((await (await request('owner-shift-requests', 'GET', undefined, owner)).json()).length, 1);
+});
+
 test('approval without a fixed car reallocates flexible future shifts without overbooking', async (t) => {
   const { request, owner, driver1, driver2, submit, decision } = await setup(t);
   const first = await (await submit(driver2)).json();

@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopyDays, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
+import { addMinutes, availabilityFromShifts, bookingDays, localDay, maxShiftCopyDays, maxShiftRequestItems, pragueInstants, shiftDay, slotsOn } from '../public/calendar.js';
 import { openStore } from './store.js';
 import { createStaffClient } from './staff.js';
 import { dispatchBases } from './dispatch-bases.js';
@@ -1150,7 +1150,9 @@ export function createApp(filename, accounts, publicUrl = null, {
             availability: store.dayAvailability(day).get(user.username) ?? null,
             shifts: store.dayShifts(user.username, start, end),
             bookings: store.driverBookings(user.username, start, end),
-            requests: store.shiftRequests(user.username, clock()).filter((request) => request.startAt < end && request.endAt > start),
+            requests: store.shiftRequests(user.username, clock()).filter((request) => request.payload?.shifts
+              ? request.payload.shifts.some((shift) => shift.startAt < end && shift.endAt > start)
+              : request.startAt < end && request.endAt > start),
           });
         }
         case 'GET /api/driver-fleet-calendar': {
@@ -1193,7 +1195,8 @@ export function createApp(filename, accounts, publicUrl = null, {
               shifts: shifts.filter(({ driver }) => driver !== user.username && planning.get(driver)?.areas.includes(id))
                 .map(({ driver, startAt, endAt }) => ({ name: names.get(driver) ?? driver, startAt, endAt })),
               pending: pending.filter(({ driver }) => planning.get(driver)?.areas.includes(id))
-                .flatMap((request) => (request.kind === 'day' ? request.payload.intervals : [request])
+                .flatMap((request) => (request.kind === 'day' ? request.payload.intervals
+                  : Array.isArray(request.payload.shifts) ? request.payload.shifts : [request])
                   .filter((interval) => interval.startAt < end && interval.endAt > start)
                   .map(({ startAt, endAt }) => ({ name: names.get(request.driver) ?? request.driver, startAt, endAt }))),
               vehicles: vehicleSchedule.filter(({ permitted }) => permitted),
@@ -1434,6 +1437,66 @@ export function createApp(filename, accounts, publicUrl = null, {
         case 'POST /api/shifts': {
           requireRole(user, 'driver');
           const body = await readJson(req);
+          if (Object.hasOwn(body, 'shifts')) {
+            if (!Array.isArray(body.shifts) || !body.shifts.length || body.shifts.length > maxShiftRequestItems) {
+              throw new HttpError(400, `Vyberte 1 až ${maxShiftRequestItems} směn.`);
+            }
+            const requested = body.shifts.map((item) => {
+              if (!item || typeof item !== 'object' || Array.isArray(item)) {
+                throw new HttpError(400, 'Každá směna musí obsahovat platný čas a auto.');
+              }
+              const startAt = timestamp(item.startAt, 'Začátek směny');
+              const endAt = timestamp(item.endAt, 'Konec směny');
+              if (startAt <= clock() || endAt <= startAt) {
+                throw new HttpError(400, 'Každá směna musí začít v budoucnosti a skončit až po začátku.');
+              }
+              const vehicleId = text(item.freeVehicleId, 'Vozidlo', 80);
+              const day = localDay(startAt);
+              if (endAt > dayBounds(day).end) {
+                throw new HttpError(400, 'Vybraný volný čas nesmí přesahovat konec dne.');
+              }
+              return { startAt, endAt, vehicleId, day };
+            }).sort((a, b) => a.startAt.localeCompare(b.startAt));
+            for (let index = 1; index < requested.length; index += 1) {
+              if (requested[index].startAt < requested[index - 1].endAt) {
+                throw new HttpError(400, 'Vybrané směny se nesmí časově překrývat.');
+              }
+            }
+            const days = [...new Set(requested.map(({ day }) => day))];
+            const dayCount = (Date.parse(`${days.at(-1)}T00:00:00.000Z`) -
+              Date.parse(`${days[0]}T00:00:00.000Z`)) / 86_400_000 + 1;
+            if (dayCount > maxShiftCopyDays) {
+              throw new HttpError(400, `Vybrané dny mohou pokrývat nejvýše ${maxShiftCopyDays} dnů.`);
+            }
+            const request = await withFleetLock(async () => {
+              const now = clock();
+              if (requested.some(({ startAt }) => startAt <= now)) {
+                throw new HttpError(400, 'Začátek každé směny musí být v budoucnosti.');
+              }
+              const vehicles = await fleet();
+              for (const day of days) {
+                const bounds = dayBounds(day);
+                const shifts = store.calendarShifts(bounds.start, bounds.end);
+                const schedule = vehicleSchedules(vehicles, shifts, user.username, new Map(), new Map(),
+                  bounds.start, bounds.end, now);
+                for (const item of requested.filter((entry) => entry.day === day)) {
+                  const vehicle = schedule.find(({ id }) => id === item.vehicleId);
+                  if (!vehicle?.free.some((interval) =>
+                    interval.startAt <= item.startAt && interval.endAt >= item.endAt)) {
+                    throw new HttpError(409, 'Některý vybraný volný čas se změnil. Obnovte kalendář a zkontrolujte výběr.');
+                  }
+                }
+              }
+              return store.createShiftRequest(user.username, 'add', requested[0].startAt,
+                requested.at(-1).endAt, { shifts: requested.map(({ startAt, endAt }) => ({ startAt, endAt })) }, now);
+            });
+            const count = requested.length;
+            const countLabel = count === 1 ? 'směnu' : count < 5 ? 'směny' : 'směn';
+            return send(res, 201, {
+              ...request,
+              ...await notifyShift(user.name, `žádost o ${count} ${countLabel}`),
+            });
+          }
           const start = timestamp(body.startAt, 'Začátek směny');
           const end = timestamp(body.endAt, 'Konec směny');
           if (start <= clock() || end <= start) {
