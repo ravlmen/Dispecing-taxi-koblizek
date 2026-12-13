@@ -1,4 +1,4 @@
-import { calendarPeriod, dayRange, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
+import { calendarPeriod, dayRange, hasFullDayShift, localDay, localMinute, pragueInstants, shiftDay } from './calendar.js';
 
 const utcDate = (day) => new Date(`${day}T00:00:00Z`);
 const formatter = (options) => new Intl.DateTimeFormat('cs-CZ', { ...options, timeZone: 'UTC' });
@@ -296,10 +296,18 @@ export function createShiftCalendar(root, {
         }
       } else if (compact) {
         list.classList.add('shift-calendar-entries-compact');
-        const driversOnShift = new Set(dayShifts.map(({ driver }) => driver));
-        if (driversOnShift.size) {
-          const namesOnShift = [...driversOnShift].map((username) => names.get(username) ?? username);
-          const markerInfo = compactShiftMarker({ count: driversOnShift.size, names: namesOnShift, filtered: Boolean(driver) });
+        const driversOnShift = [...new Set(dayShifts.map(({ driver }) => driver))].map((username) => {
+          const driverShifts = dayShifts.filter((shift) => shift.driver === username);
+          return {
+            name: names.get(username) ?? username,
+            fullDay: hasFullDayShift(driverShifts, dayStart, dayEnd),
+          };
+        });
+        if (driversOnShift.length) {
+          const namesOnShift = driversOnShift.map(({ name }) => name);
+          const markerInfo = compactShiftMarker({
+            count: driversOnShift.length, names: namesOnShift, filtered: Boolean(driver), drivers: driversOnShift,
+          });
           const marker = element('li', markerInfo.text, 'shift-calendar-shift-marker');
           if (markerInfo.className) marker.classList.add(markerInfo.className);
           marker.title = markerInfo.title;

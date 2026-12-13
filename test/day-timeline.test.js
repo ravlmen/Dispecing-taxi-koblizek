@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { dayRange, filterOwnerBookings, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants, shiftWithinFreeInterval } from '../public/calendar.js';
+import { dayRange, filterOwnerBookings, hasFullDayShift, hoursOn, layoutDayBookings, layoutDayShifts, pragueInstants, shiftDay, shiftWithinFreeInterval } from '../public/calendar.js';
 
 const booking = (id, from, to) => ({
   booking: { id, busyFrom: pragueInstants(from)[0], endAt: pragueInstants(to)[0] },
@@ -20,6 +20,20 @@ test('calendar shift ranges show only the selected day while marking overnight c
   assert.equal(dayRange('2027-10-31', {
     startAt: repeatedHour[1], endAt: pragueInstants('2027-10-31T02:45')[1],
   }), '02:15 (zimní)–02:45 (zimní)');
+});
+
+test('full-day shift detection recognizes continuous day coverage across clock changes', () => {
+  const bounds = (day) => [pragueInstants(`${day}T00:00`)[0], pragueInstants(`${shiftDay(day)}T00:00`)[0]];
+  const interval = (from, to) => ({ startAt: pragueInstants(from)[0], endAt: pragueInstants(to)[0] });
+  const [start, end] = bounds('2026-12-17');
+  assert.equal(hasFullDayShift([interval('2026-12-17T00:00', '2026-12-17T12:00'),
+    interval('2026-12-17T12:00', '2026-12-18T00:00')], start, end), true);
+  assert.equal(hasFullDayShift([interval('2026-12-17T00:00', '2026-12-17T11:00'),
+    interval('2026-12-17T12:00', '2026-12-18T00:00')], start, end), false);
+  const [springStart, springEnd] = bounds('2027-03-28');
+  assert.equal(hasFullDayShift([interval('2027-03-28T00:00', '2027-03-29T00:00')], springStart, springEnd), true);
+  const [autumnStart, autumnEnd] = bounds('2027-10-31');
+  assert.equal(hasFullDayShift([interval('2027-10-31T00:00', '2027-11-01T00:00')], autumnStart, autumnEnd), true);
 });
 
 test('a suggested shift stays inside the selected car’s free time, including midnight', () => {

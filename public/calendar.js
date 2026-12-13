@@ -33,6 +33,22 @@ export function availabilityFromShifts(shifts, start, end) {
   };
 }
 
+export function hasFullDayShift(shifts, start, end) {
+  const dayStart = Date.parse(start);
+  const dayEnd = Date.parse(end);
+  const intervals = shifts
+    .map(({ startAt, endAt }) => ({ start: Date.parse(startAt), end: Date.parse(endAt) }))
+    .filter(({ start, end: intervalEnd }) => start < dayEnd && intervalEnd > dayStart)
+    .sort((a, b) => a.start - b.start);
+  let coveredUntil = dayStart;
+  for (const interval of intervals) {
+    if (interval.start > coveredUntil) return false;
+    coveredUntil = Math.max(coveredUntil, interval.end);
+    if (coveredUntil >= dayEnd) return true;
+  }
+  return false;
+}
+
 export function shiftDay(day, offset = 1) {
   return addMinutes(`${day}T00:00:00.000Z`, offset * 1440).slice(0, 10);
 }
