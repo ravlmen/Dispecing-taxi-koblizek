@@ -177,6 +177,35 @@ test('drivers can send multiple free intervals on several days in one approval r
   assert.deepEqual((await (await request('owner-calendar?date=2027-01-05', 'GET', undefined, owner)).json()).pendingShifts, []);
 });
 
+test('copying a day can use pending individual shifts without copying other days or drivers', async (t) => {
+  const { request, driver1, driver2 } = await setup(t);
+  const send = (driver, shifts) => request('shifts', 'POST', { shifts }, driver);
+  const first = await send(driver1, [
+    { startAt: '2027-01-05T09:00:00.000Z', endAt: '2027-01-05T12:00:00.000Z', freeVehicleId: 'car-1' },
+    { startAt: '2027-01-07T08:00:00.000Z', endAt: '2027-01-07T10:00:00.000Z', freeVehicleId: 'car-1' },
+  ]);
+  assert.equal(first.status, 201);
+  assert.equal((await send(driver1, [
+    { startAt: '2027-01-05T11:00:00.000Z', endAt: '2027-01-05T14:00:00.000Z', freeVehicleId: 'car-1' },
+  ])).status, 201);
+  assert.equal((await send(driver2, [
+    { startAt: '2027-01-05T16:00:00.000Z', endAt: '2027-01-05T17:00:00.000Z', freeVehicleId: 'car-2' },
+  ])).status, 201);
+
+  const response = await request('driver-calendar/copy', 'POST', {
+    sourceDate: '2027-01-05', dates: ['2027-01-06', '2027-01-08'],
+  }, driver1);
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).copied, ['2027-01-06', '2027-01-08']);
+  const target = await (await request('driver-calendar?date=2027-01-06', 'GET', undefined, driver1)).json();
+  assert.deepEqual(target.shifts, []);
+  const copied = target.requests.find(({ kind, status }) => kind === 'day' && status === 'pending');
+  assert.deepEqual(copied.payload.ranges, [{ from: '10:00', to: '15:00' }]);
+  assert.deepEqual(copied.payload.intervals, [
+    { startAt: '2027-01-06T09:00:00.000Z', endAt: '2027-01-06T14:00:00.000Z' },
+  ]);
+});
+
 test('owner can edit, approve and reject shifts individually in a grouped request', async (t) => {
   const { request, owner, driver1 } = await setup(t);
   const response = await request('shifts', 'POST', {

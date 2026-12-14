@@ -79,6 +79,7 @@ export function createShiftCalendar(root, {
     title: filtered ? `Ve směně: ${driverNames[0]}` : `Ve směně: ${driverNames.join(', ')}`,
   }),
   dayMarkers = () => [],
+  views: allowedViews = ['month', 'week', 'day'],
 }) {
   let view = 'month';
   let version = 0;
@@ -116,7 +117,7 @@ export function createShiftCalendar(root, {
   fleetLegend.hidden = true;
   const viewButtons = new Map([
     ['month', button('Měsíc')], ['week', button('Týden')], ['day', button('Den')],
-  ]);
+  ].filter(([value]) => allowedViews.includes(value)));
   for (const [value, control] of viewButtons) {
     control.addEventListener('click', () => {
       view = value;
@@ -149,7 +150,8 @@ export function createShiftCalendar(root, {
   todayButton.addEventListener('click', () => choose(localDay(Date.now())));
   bindPeriodDrag(grid, move);
   navigation.append(previous, todayButton, next);
-  toolbar.append(views, navigation);
+  if (allowedViews.length > 1) toolbar.append(views);
+  toolbar.append(navigation);
   root.append(toolbar, title, legend, status, grid);
 
   function render() {
@@ -179,6 +181,7 @@ export function createShiftCalendar(root, {
     let activeButton;
     for (let day = start; day < end; day = shiftDay(day)) {
       const cell = element('div', '', 'shift-calendar-cell');
+      cell.dataset.day = day;
       const selected = day === input.value;
       const pickupBookings = periodBookings?.filter(({ pickupAt }) => localDay(pickupAt) === day);
       const bookings = pickupBookings ? pickupBookings.length : withBookings ? bookingDays?.[day] ?? 0 : 0;

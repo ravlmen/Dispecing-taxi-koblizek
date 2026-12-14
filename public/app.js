@@ -113,6 +113,23 @@ let fleetVersion = 0;
 let assignmentsVersion = '';
 let assignmentsRequest = 0;
 const overview = (role, from, to) => api(`${role}-calendar-overview?${new URLSearchParams({ from, to })}`);
+const driverMonthSummary = createShiftCalendar(byId('driver-month-summary'), {
+  input: driverDay,
+  load: (from, to) => overview('driver', from, to),
+  views: ['month'],
+  compactMonth: true,
+  compactMonthLabel: 'Schválená směna',
+  compactShiftMarker: () => ({ text: '✓', title: 'Mám schválenou směnu', className: 'shift-calendar-shift-approved' }),
+  showBookings: () => false,
+  onSelectDay: (day) => {
+    void driverShiftOverview.refresh().then(() => {
+      if (driverDay.value !== day || driverWorkspace !== 'shifts') return;
+      const cell = byId('driver-shift-overview').querySelector(`[data-day="${day}"]`);
+      (cell ?? byId('driver-shift-overview')).scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
+  },
+  onError: (error) => { if (error.status === 401) accountError('shift-status', error, accountVersion); },
+});
 const driverShiftOverview = createShiftCalendar(byId('driver-shift-overview'), {
   input: driverDay,
   load: async (from, to) => {
@@ -1673,8 +1690,12 @@ function setDriverWorkspace(workspace) {
   byId('driver-shifts-tab').setAttribute('aria-pressed', String(!rides));
   byId('driver-rides-panel').hidden = !rides;
   byId('driver-shifts-panel').hidden = rides;
+  byId('driver-month-summary').hidden = rides;
   byId('driver-calendar-heading').textContent = rides ? 'Přehled jízd v kalendáři' : 'Zadávání směn';
-  if (user?.role === 'driver') void driverShiftOverview.refresh();
+  if (user?.role === 'driver') {
+    void driverShiftOverview.refresh();
+    if (!rides) void driverMonthSummary.refresh();
+  }
   else driverShiftOverview.render();
 }
 
@@ -1840,6 +1861,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   ownerBookingsDayData = null;
   overviewDrivers = [];
   driverShiftOverview.reset();
+  driverMonthSummary.reset();
   setDriverWorkspace('rides');
   ownerShiftOverview.reset();
   ownerBookingsOverview.reset();
@@ -2057,6 +2079,7 @@ async function loadShifts() {
   message('driver-capacity-status');
   byId('edit-driver-day').disabled = !day || day < localDay(Date.now());
   void driverShiftOverview.refresh();
+  if (driverWorkspace === 'shifts') void driverMonthSummary.refresh();
   message('saved-day-availability');
   byId('shift-list').replaceChildren();
   driverDayReservationsTitle.textContent = 'Rezervace vybraného dne';
@@ -2162,14 +2185,14 @@ function appendAvailabilityRange(from = '', to = '') {
   return row;
 }
 
-function loadDayAvailability(day, shifts, availability) {
+function loadDayAvailability(day, shifts, availability, pendingShifts = []) {
   dayAvailabilityRows.replaceChildren();
   const dayStart = pragueInstants(`${day}T00:00`)[0];
   const dayEnd = pragueInstants(`${shiftDay(day)}T00:00`)[0];
   const { mode, ranges } = availability ?? availabilityFromShifts(shifts, dayStart, dayEnd);
   dayAvailabilityMode.value = mode;
   for (const { from, to } of ranges) appendAvailabilityRange(from, to);
-  showCopyShifts.hidden = !availability && !shifts.length;
+  showCopyShifts.hidden = !availability && !shifts.length && !pendingShifts.length;
   updateDayAvailability();
   dayAvailabilityForm.hidden = false;
 }
@@ -2246,7 +2269,8 @@ async function openDayAvailability(day, selection) {
     if (request !== availabilityEditorVersion || selectionVersion !== quickShiftSelectionVersion || !dayAvailabilityDialog.open) return;
     const pending = requests.find((entry) => entry.kind === 'day' && entry.status === 'pending'
       && localDay(entry.startAt) === day);
-    loadDayAvailability(day, shifts, pending?.payload ?? availability);
+    const pendingShifts = requests.filter((entry) => entry.kind === 'add' && entry.status === 'pending');
+    loadDayAvailability(day, shifts, pending?.payload ?? availability, pendingShifts);
     message('day-availability-status');
     if (selection) {
       const capacity = await api(`driver-shift-capacity?date=${encodeURIComponent(day)}`);
@@ -2978,7 +3002,7 @@ bindForm('copy-shifts', async (form) => {
   const version = accountVersion;
   const controls = [closeDayAvailability, showCopyShifts, dayAvailabilityForm.querySelector('[type="submit"]'),
     quickShift.querySelector('[type="submit"]'),
-    ...form.querySelectorAll('input')];
+    form.querySelector('[type="submit"]'), ...form.querySelectorAll('input')];
   for (const control of controls) control.disabled = true;
   message('copy-shift-status', 'Kopíruji směny…');
   try {

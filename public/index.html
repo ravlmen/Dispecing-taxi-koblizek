@@ -85,6 +85,10 @@
           <label>Den v kalendáři <input type="date" id="driver-day" required></label>
           <button type="button" class="secondary" id="refresh-calendar">Obnovit kalendář</button>
         </div>
+        <section id="driver-month-summary" aria-label="Měsíční přehled vlastních směn" hidden>
+          <h3>Měsíční přehled vlastních směn</h3>
+          <p>Modrá značka označuje schválenou směnu. Klepnutím na den přejdete na jeho podrobný rozpis níže.</p>
+        </section>
         <section id="driver-shift-overview" aria-label="Vizuální přehled směn a rezervací"></section>
         <p class="message" id="shift-status" role="status"></p>
         <section id="driver-rides-panel" aria-labelledby="driver-rides-tab">
@@ -162,7 +166,7 @@
           </div>
         </form>
         <form id="copy-shifts" class="day-availability" hidden>
-          <p>Kopíruje se odeslaná nebo schválená dostupnost, nikoli rezervace. Pro každý vybraný den vznikne žádost; původní směny zůstanou platné až do jejího schválení.</p>
+          <p>Kopíruje se nejprve čekající denní dostupnost, jinak uložená dostupnost či schválené směny. Není-li nic z toho zadáno, kopírují se čekající žádosti o směny. Pro každý vybraný den vznikne žádost o nahrazení dostupnosti; předchozí čekající denní žádost se nahradí. Stávající směny platí až do schválení. Rezervace se nekopírují.</p>
           <div class="availability-row">
             <label>První cílový den <input type="date" name="from" required></label>
             <label>Poslední cílový den <input type="date" name="to" required></label>

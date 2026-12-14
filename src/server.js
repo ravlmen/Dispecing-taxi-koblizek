@@ -1517,11 +1517,29 @@ export function createApp(filename, accounts, publicUrl = null, {
           }
           const driver = user.username;
           const shifts = store.dayShifts(driver, source.start, source.end);
-          const pending = store.shiftRequests(driver, clock()).find((request) =>
+          const requests = store.shiftRequests(driver, clock());
+          const pending = requests.find((request) =>
             request.kind === 'day' && request.startAt === source.start && request.status === 'pending');
           const saved = pending?.payload ?? store.dayAvailability(source.day).get(driver);
-          if (!saved && !shifts.length) throw new HttpError(400, 'Ve zdrojovém dni není uložená dostupnost ani směna.');
-          const pattern = saved ?? availabilityFromShifts(shifts, source.start, source.end);
+          const requested = requests.filter(({ kind, status }) => kind === 'add' && status === 'pending')
+            .flatMap((request) => Array.isArray(request.payload.shifts) ? request.payload.shifts : [request])
+            .filter(({ startAt, endAt }) => startAt < source.end && endAt > source.start)
+            .map(({ startAt, endAt }) => ({
+              startAt: startAt < source.start ? source.start : startAt,
+              endAt: endAt > source.end ? source.end : endAt,
+            }))
+            .sort((a, b) => a.startAt.localeCompare(b.startAt));
+          const merged = [];
+          for (const interval of requested) {
+            const previous = merged.at(-1);
+            if (previous && interval.startAt <= previous.endAt) {
+              if (interval.endAt > previous.endAt) previous.endAt = interval.endAt;
+            } else merged.push(interval);
+          }
+          if (!saved && !shifts.length && !merged.length) {
+            throw new HttpError(400, 'Ve zdrojovém dni není uložená dostupnost ani směna.');
+          }
+          const pattern = saved ?? availabilityFromShifts(shifts.length ? shifts : merged, source.start, source.end);
           const copied = [];
           const skipped = [];
           for (const target of targets) {
