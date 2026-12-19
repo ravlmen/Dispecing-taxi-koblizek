@@ -118,9 +118,17 @@ Dispečink má vlastní ikonu v záložce i pro zástupce na ploše. Na telefonu
 3. Pouze na dispečinku nastavte `TAXI_STAFF_URL=https://app.taxikoblizek.cz`. Restartujte obě služby s novým nastavením. Do konfigurace stávající databáze hlavní aplikace nezasahujte.
 4. V části **Majitel** přepínejte mezi **Směny a rezervace řidičů**, **Zaměstnanci** a **Vozidla**. Telefonický zápis a pořadí přiřazování řidičů se rozbalují v přehledu směn. Úpravy, archiv, nastavení SMS a vzdálené odhlášení pracují nad stávající databází hlavní aplikace. Na `app.taxikoblizek.cz` jsou sekce **Zaměstnanci** a **Vozidla** jen pro čtení. Řidiči používají pro dispečink stejné jméno a heslo jako v aplikaci. Pro nové účty už se `TAXI_BOOKING_DRIVERS` nevyplňuje.
 
+### Finanční přehled majitele
+
+V účtu **Majitel** otevřete **Finanční přehled**. Souhrn a podsekce **Peněženky**, **Poukazy**, **Platby** a **Transakce** načítají aktuální záznamy z databáze hlavní aplikace. Filtry umožňují omezit období, zákazníka, typ a stav; aktuální přehled lze stáhnout jako CSV. Peněženkové zůstatky, rezervace a spotřebovaný kredit se zobrazují odděleně od skutečně přijatých hotovostních a kartových plateb a od dosud neuplatněných poukazů. Ve stejné sekci lze upravovat částky nabízené jako předvolby nákupu poukazů; web a zákaznická aplikace je načítají z hlavní aplikace.
+
+Ruční vrácení kreditu nejprve rezervujte v dispečinku, proveďte v GP webpay a následně potvrďte referencí skutečně provedeného vrácení. Refundaci jízdy přes GP webpay proveďte nejdříve ručně v platební bráně a až poté ji zaevidujte v dispečinku; evidence sama žádnou platbu ani refundaci neodesílá. K zobrazení finanční administrace je potřeba stávající propojení obou služeb: stejný tajný `TAXI_STAFF_KEY` na obou a `TAXI_STAFF_URL` na dispečinku. Nové proměnné prostředí nejsou potřeba.
+
 ### SMS upozornění rezervací a směn
 
 SMS odesílá přímo server dispečinku přes SMS Connect na SMSbrána.cz, nikoli prohlížeč ani hlavní aplikace. Na dispečinku nastavte `SMSBRANA_LOGIN` a `SMSBRANA_PASSWORD`; volitelně lze nastavit `SMSBRANA_SENDER_ID`. Pro zaměstnanecká čísla musí být zároveň na obou službách nastavené stejné `TAXI_STAFF_KEY` a na dispečinku `TAXI_STAFF_URL` podle předchozího postupu. Hlavní aplikace poskytuje čísla jen přes interní endpoint chráněný tímto klíčem; běžné rozhraní je nezpřístupňuje.
+
+Automatické Node testy a `NODE_ENV=test` vyžadují simulovaný SMS transport a používají adresu `.invalid`, nikoli skutečnou bránu. Bez simulace odeslání selže; běžné provozní odesílání mimo testovací režim zůstává beze změny. Pro lokální vývoj nepoužívejte produkční přístupové údaje SMSbrány.
 
 Každá nová skutečná rezervace odešle dispečerovi SMS na `777182346` s datem, časem a trasou. DEMO rezervace se neposílají. Každý den v 15:00 pražského času dostane zaměstnanec, který má zapnuté SMS notifikace a uložené telefonní číslo, přehled pouze svých přiřazených rezervací na následující den. Rezervace přidaná po 15:00 se pošle zaměstnanci samostatně hned; v příštím denním přehledu se už neopakuje. Využijí se uložená hlavní i doplňková čísla zaměstnance. Při chybě odeslání zůstane rezervace uložená a dispečink zobrazí varování.
 
@@ -143,6 +151,18 @@ Okamžité jízdy nejsou součástí tohoto kalendáře. Pokud stejný řidič v
 5. Nasaďte službu a otevřete její HTTPS adresu `*.onrender.com`. Pro tento postup použijte výchozí adresu Renderu, nikoli vlastní doménu. Po restartu se uživatelé přihlásí znovu stejnými kódy.
 
 **SQLite na Renderu:** Bez trvalého disku jsou účty řidičů, rezervace a směny po restartu nebo novém nasazení ztraceny. To je vhodné jen pro demo. Pro uchování testovacích dat připojte [trvalý disk](https://render.com/docs/disks) k placené službě, např. s cestou `/var/data`, a nastavte `TAXI_DATA_DIR` přesně na tutéž cestu. Volitelné `TAXI_PUBLIC_URL` povolí další HTTPS adresu až po jejím připojení k této službě.
+
+## Zálohování
+
+Dispečink má vlastní databázi `taxi.sqlite` a svůj samostatný plánovač
+zašifrovaných hodinových záloh. Zálohování je vypnuté, dokud není nastaveno
+`BACKUP_ENABLED=true` a všechna úložištní a e-mailová nastavení. Na Renderu musí
+`TAXI_DATA_DIR` ukazovat přímo na připojený disk; zálohování výchozí cesty
+`data` mimo mount nechrání data před ztrátou při redeployi.
+
+Úplný seznam proměnných, způsob obnovy a postup sladění s databází aplikace je
+v [dokumentaci záloh v repozitáři aplikace](https://github.com/ravlmen/taxi-app/blob/main/DATABASE_BACKUPS.md).
+Neobnovujte jen jednu databázi, pokud je potřeba zachovat propojení rezervací a jízd.
 
 ## Struktura
 

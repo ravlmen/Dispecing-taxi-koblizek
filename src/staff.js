@@ -7,11 +7,22 @@ const staffRoutes = new RegExp(
 const staticRoutes = /^(?:\/sprava-tymu|\/assets\/[A-Za-z0-9_-]+\.(?:js|css))$/;
 const mapTiles = /^\/api\/maps\/tiles\/\d{1,2}\/\d{1,6}\/\d{1,6}$/;
 const internalRoutes = new Set([
+  'GET /api/dispatch-staff/financial/summary',
+  'GET /api/dispatch-staff/financial/settings',
+  'PUT /api/dispatch-staff/financial/settings',
+  'GET /api/dispatch-staff/financial/wallets',
+  'GET /api/dispatch-staff/financial/vouchers',
+  'GET /api/dispatch-staff/financial/payments',
+  'GET /api/dispatch-staff/financial/transactions',
+  'POST /api/dispatch-staff/financial/wallet-refunds',
+  'POST /api/dispatch-staff/financial/wallet-refunds/complete',
+  'POST /api/dispatch-staff/financial/ride-refunds',
   'GET /api/dispatch-staff/sms-recipients',
   'GET /api/dispatch-staff/vehicle-claims',
   'PUT /api/dispatch-staff/vehicle-claims',
   'PUT /api/dispatch-staff/vehicle-assignments',
 ]);
+const financialRoutes = new Set([...internalRoutes].filter((route) => route.includes('/financial/')));
 
 export function createStaffClient(base, key) {
   const url = new URL(base);
@@ -21,6 +32,7 @@ export function createStaffClient(base, key) {
     throw new Error('Zkontrolujte TAXI_STAFF_KEY a TAXI_STAFF_URL.');
   }
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`)
+    || financialRoutes.has(`${method} ${path}`)
     || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));
   const request = (method, path, body, query) => {
     if (!matches(method, path) && !internalRoutes.has(`${method} ${path}`)
@@ -29,7 +41,8 @@ export function createStaffClient(base, key) {
       throw new Error('Nepovolená akce správy týmu.');
     }
     const target = new URL(path, url);
-    if (path === '/api/driver/shifts' || path === '/api/places/suggest') target.search = query ?? '';
+    if (path === '/api/driver/shifts' || path === '/api/places/suggest'
+        || path.startsWith('/api/dispatch-staff/financial/')) target.search = query ?? '';
     return fetch(target, {
       method, redirect: 'error', signal: AbortSignal.timeout(path === '/api/dispatch-staff/route-plan' ? 60000 : 10000),
       headers: {

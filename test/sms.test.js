@@ -3,10 +3,15 @@ import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { createSmsBranaSender } from '../src/sms.js';
 
+test('test mode refuses a non-simulated SMS transport', async () => {
+  const sender = createSmsBranaSender({ login: 'test', password: 'test' });
+  await assert.rejects(sender.send('+420777123456', 'test'), /simulovaný SMS transport/);
+});
+
 test('SMS Connect sends Czech Unicode text over HTTPS with a signed Prague-time request', async () => {
   const requests = [];
   const sender = createSmsBranaSender({
-    login: ' test-login ', password: 'test-secret', senderId: '123',
+    login: ' production-login ', password: 'production-secret', senderId: '123',
     fetchImpl: async (input, options) => {
       requests.push({ url: new URL(input), options });
       return new Response('<?xml version="1.0" encoding="utf-8"?><result><err>0</err><sms_id>1234</sms_id><sms_count>1</sms_count></result>');
@@ -15,7 +20,7 @@ test('SMS Connect sends Czech Unicode text over HTTPS with a signed Prague-time 
   assert.equal(sender.configured, true);
   assert.deepEqual(await sender.send('+420777123456', 'Taxi Koblížek: nová rezervace'), { id: '1234' });
   const { url, options } = requests[0];
-  assert.equal(url.origin + url.pathname, 'https://api.smsbrana.cz/smsconnect/');
+  assert.equal(url.origin + url.pathname, 'https://smsbrana.invalid/smsconnect/');
   const parameters = url.searchParams;
   assert.equal(parameters.get('login'), 'test-login');
   assert.equal(parameters.get('number'), '+420777123456');
@@ -30,7 +35,9 @@ test('SMS Connect sends Czech Unicode text over HTTPS with a signed Prague-time 
   }).format(new Date());
   assert.equal(parameters.get('time').slice(9, 11), localHour);
   assert.equal(parameters.get('auth'), createHash('md5')
-    .update(`test-secret${parameters.get('time')}${parameters.get('salt')}`).digest('hex'));
+    .update(`test-password${parameters.get('time')}${parameters.get('salt')}`).digest('hex'));
+  assert.notEqual(parameters.get('auth'), createHash('md5')
+    .update(`production-secret${parameters.get('time')}${parameters.get('salt')}`).digest('hex'));
   assert.equal(options.redirect, 'error');
   await sender.send('+420777123456', 'Druhá SMS');
   assert.notEqual(requests[1].url.searchParams.get('salt'), parameters.get('salt'));

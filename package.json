@@ -6,6 +6,7 @@
   "engines": { "node": "24.x" },
   "scripts": {
     "start": "node src/server.js",
-    "test": "node --test"
+    "test": "node --test",
+    "backup:restore": "node scripts/restoreDatabaseBackup.mjs"
   }
 }

@@ -9,6 +9,9 @@ import { createStaffClient } from './staff.js';
 import { dispatchBases } from './dispatch-bases.js';
 import { createSmsBranaSender } from './sms.js';
 import { createReservationSmsNotifications } from './sms-notifications.js';
+import { startDatabaseBackupScheduler } from '../databaseBackup.mjs';
+
+const isAutomatedTest = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT);
 
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
@@ -591,6 +594,48 @@ export function createApp(filename, accounts, publicUrl = null, {
       }
 
       switch (route) {
+        case 'GET /api/financial-summary': {
+          requireRole(user, 'owner');
+          if (!staff) throw new HttpError(503, 'Finanční přehled není propojen s hlavní aplikací.');
+          let upstream;
+          try {
+            upstream = await staff.request('GET', '/api/dispatch-staff/financial/summary');
+          } catch (error) {
+            console.error('Načtení finančního souhrnu z hlavní aplikace selhalo:', error);
+            throw new HttpError(502, 'Finanční přehled z hlavní aplikace není dostupný.');
+          }
+          let summary;
+          try { summary = await upstream.json(); } catch (error) {
+            console.error('Finanční souhrn z hlavní aplikace není platný JSON:', error);
+            throw new HttpError(502, 'Finanční přehled z hlavní aplikace má neplatný formát.');
+          }
+          if (!upstream.ok) throw new HttpError(upstream.status >= 500 ? 502 : upstream.status,
+            typeof summary?.error === 'string' ? summary.error : 'Finanční přehled se nepodařilo načíst.');
+          const amounts = [
+            summary?.rides?.count, summary?.rides?.revenueCzk, summary?.rides?.cashCzk,
+            summary?.rides?.cardCzk, summary?.rides?.walletCzk,
+            summary?.wallets?.accounts, summary?.wallets?.positiveAccounts,
+            summary?.wallets?.balanceCzk, summary?.wallets?.reservedCzk,
+            summary?.wallets?.rideReservedCzk, summary?.wallets?.refundReservedCzk,
+            summary?.wallets?.availableCzk, summary?.topups?.count, summary?.topups?.paidCzk,
+            summary?.topups?.pendingCount, summary?.topups?.failedCount, summary?.topups?.bonusCzk,
+            summary?.topups?.refundedCzk, summary?.topups?.netReceivedCzk,
+            summary?.vouchers?.soldCount, summary?.vouchers?.paidCzk,
+            summary?.vouchers?.bonusCzk, summary?.vouchers?.valueCzk, summary?.vouchers?.outstandingCount,
+            summary?.vouchers?.outstandingCzk, summary?.vouchers?.redeemedCount, summary?.vouchers?.invalidCount,
+            summary?.vouchers?.cancelledCount, summary?.vouchers?.refundedCount, summary?.vouchers?.pendingCount,
+            summary?.discounts?.count, summary?.discounts?.amountCzk,
+            summary?.rideCredit?.amountCzk, summary?.refunds?.count, summary?.refunds?.amountCzk,
+            summary?.refunds?.pendingCount, summary?.refunds?.pendingCzk,
+          ];
+          if (!amounts.every(Number.isSafeInteger) || typeof summary.generatedAt !== 'string'
+              || !Number.isFinite(Date.parse(summary.generatedAt)) || !summary.wallets.balances
+              || typeof summary.wallets.balances !== 'object'
+              || !Object.values(summary.wallets.balances).every(Number.isSafeInteger)) {
+            throw new HttpError(502, 'Finanční přehled z hlavní aplikace má neplatný formát.');
+          }
+          return send(res, 200, summary);
+        }
         case 'GET /api/driver-planning': {
           if (!user || !['owner', 'driver'].includes(user.role)) throw new HttpError(401, 'Nejprve se přihlaste.');
           const settings = new Map(store.planning().map((entry) => [entry.driver, entry]));
@@ -1801,6 +1846,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const server = createApp(join(data, 'taxi.sqlite'), accounts, publicUrl, {
     duration, aliases, integrationKey, staff, smsSender,
   });
+  if (!isAutomatedTest) {
+    startDatabaseBackupScheduler({ sourcePath: join(data, 'taxi.sqlite'), serviceName: 'dispecink' });
+  }
   server.listen(port, publicUrl ? '0.0.0.0' : loopback, () => {
     console.log(`Taxi dispečink: ${publicUrl?.origin ?? `http://${loopback}:${port}`}`);
     if (!publicUrl) {

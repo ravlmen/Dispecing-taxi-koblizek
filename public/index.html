@@ -200,12 +200,106 @@
           <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="false"><strong>Kalendář směn</strong><small>Směny zaměstnanců podle dne, týdne a měsíce</small></button>
           <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
           <button type="button" id="owner-assignments-tab" aria-controls="owner-assignments-panel" aria-pressed="false"><strong>Přidělení aut</strong><small>Všichni zaměstnanci a auta najednou</small></button>
+          <button type="button" id="owner-financial-tab" aria-controls="owner-financial-panel" aria-pressed="false"><strong>Finanční přehled</strong><small>Tržby jízd, peněženky, poukazy a slevy</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
             <a href="/sprava-tymu#oblasti"><strong>Oblasti</strong><small>Mapa a hranice</small></a>
           </div>
         </nav>
+        <section id="owner-financial-panel" class="owner-workspace-card" aria-labelledby="owner-financial-title" hidden>
+          <div class="account">
+            <h2 id="owner-financial-title">Finanční přehled</h2>
+            <button type="button" class="secondary" id="refresh-owner-financial">Obnovit přehled</button>
+          </div>
+          <p>Souhrn je načítán bezpečně z hlavní aplikace. Tržby zahrnují dokončené jízdy; přijaté platby za poukazy a dobití jsou zálohy, ne další tržba za jízdu.</p>
+          <div id="owner-financial-summary" class="financial-summary-grid" aria-live="polite"></div>
+          <nav class="owner-workspace-nav financial-detail-nav" aria-label="Finanční evidence">
+            <button type="button" data-financial-view="wallets" aria-pressed="true">Peněženky</button>
+            <button type="button" data-financial-view="vouchers" aria-pressed="false">Poukazy</button>
+            <button type="button" data-financial-view="payments" aria-pressed="false">Platby</button>
+            <button type="button" data-financial-view="transactions" aria-pressed="false">Transakce</button>
+          </nav>
+          <form id="owner-financial-filters" class="day-availability financial-filters">
+            <label>Od <input type="date" name="from"></label>
+            <label>Do <input type="date" name="to"></label>
+            <label>Zákazník <input name="customer" maxlength="80" autocomplete="off"></label>
+            <label>Typ
+              <select name="type">
+                <option value="">Všechny typy</option>
+                <option value="wallet">Peněženka</option>
+                <option value="cash">Hotovost</option>
+                <option value="gpwebpay">GP webpay</option>
+                <option value="combined">Kombinovaná platba</option>
+                <option value="wallet_topup">Dobití peněženky</option>
+                <option value="voucher_purchase">Nákup poukazu</option>
+                <option value="ride">Jízda</option>
+                <option value="refund">Refundace</option>
+                <option value="payment_credit">Připsání platby</option>
+                <option value="ride_settle">Čerpání kreditu</option>
+                <option value="ride_release">Vrácení rezervace</option>
+                <option value="voucher_redeem">Uplatnění poukazu</option>
+              </select>
+            </label>
+            <label>Stav
+              <select name="status">
+                <option value="">Všechny stavy</option>
+                <option value="paid">Zaplaceno</option>
+                <option value="pending">Čeká</option>
+                <option value="failed">Neúspěšné</option>
+                <option value="succeeded">Refundováno</option>
+                <option value="manual_required">Vyžaduje ruční refundaci</option>
+                <option value="processed">Refundováno</option>
+                <option value="posted">Zaúčtováno</option>
+                <option value="active">Aktivní</option>
+                <option value="redeemed">Uplatněno</option>
+                <option value="expired">Neplatné</option>
+                <option value="cancelled">Stornováno</option>
+                <option value="refunded">Vráceno</option>
+                <option value="reserved">Rezervováno</option>
+                <option value="settled">Spotřebováno</option>
+                <option value="released">Uvolněno</option>
+                <option value="inconsistent">Nesrovnalost</option>
+              </select>
+            </label>
+            <button type="submit">Použít filtry</button>
+            <button type="button" class="secondary" id="owner-financial-export">Export CSV</button>
+          </form>
+          <div id="owner-financial-detail" class="financial-detail-table" aria-live="polite"></div>
+          <div class="financial-refund-tools">
+            <h3>Předvolené hodnoty dárkových poukazů</h3>
+            <p>Upravte částky nabízené na webu a v zákaznické aplikaci. Zadejte jedinečné celočíselné částky od 100 do 50 000 Kč oddělené čárkou.</p>
+            <form id="owner-voucher-settings-form" class="day-availability">
+              <label>Předvolené částky v Kč <input name="voucherPresetAmountsCzk" type="text" inputmode="numeric" pattern="[0-9, ]+" required maxlength="100"></label>
+              <button type="submit">Uložit předvolby</button>
+            </form>
+            <p class="message" id="owner-voucher-settings-status" role="status"></p>
+          </div>
+          <div class="financial-refund-tools">
+            <h3>Evidence ručních refundací</h3>
+            <p>U GP webpay nejprve proveďte refundaci v platební bráně. Záznam v dispečinku pouze eviduje ručně provedený krok. Vrácení kreditu nejprve rezervuje částku; potvrzení vyžaduje referenci skutečného vrácení.</p>
+            <form id="owner-wallet-refund-form" class="day-availability">
+              <label>Telefon zákazníka <input name="phone" type="tel" required maxlength="40"></label>
+              <label>ID nebo číslo platby <input name="paymentId" required maxlength="80"></label>
+              <label>Částka Kč <input name="amountCzk" type="number" min="1" step="1" required></label>
+              <label>Důvod <input name="reason" required minlength="3" maxlength="500"></label>
+              <button type="submit">Rezervovat vrácení kreditu</button>
+            </form>
+            <form id="owner-wallet-refund-complete-form" class="day-availability">
+              <label>ID rezervované vratky <input name="refundId" required maxlength="80"></label>
+              <label>Reference skutečného vrácení <input name="externalReference" required maxlength="120"></label>
+              <button type="submit">Potvrdit provedené vrácení</button>
+            </form>
+            <form id="owner-ride-refund-form" class="day-availability">
+              <label>ID jízdy <input name="rideId" required maxlength="80"></label>
+              <label>Částka Kč <input name="amountCzk" type="number" min="1" step="1" required></label>
+              <label>Reference skutečné GP refundace <input name="externalReference" required maxlength="120"></label>
+              <button type="submit">Zaevidovat GP refundaci</button>
+            </form>
+            <p class="message" id="owner-financial-action-status" role="status"></p>
+          </div>
+          <p class="message" id="owner-financial-status" role="status"></p>
+        </section>
         <section id="owner-assignments-panel" class="owner-workspace-card" aria-labelledby="owner-assignments-title" hidden>
           <h2 id="owner-assignments-title">Přidělení aut zaměstnancům</h2>
           <p>Zaškrtněte auta, která může každý řidič používat. Všechny změny se ověří a uloží najednou. Auta mimo provoz nepokrývají směny. Aktuálně vybrané auto musí řidič před odebráním uvolnit v aplikaci.</p>

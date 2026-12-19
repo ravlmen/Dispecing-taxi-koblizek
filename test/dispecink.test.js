@@ -592,7 +592,23 @@ test('telephone route calculation uses the saved base and protects driver identi
 test('shared staff management is owner-only and calendar login uses the existing driver identity', async (t) => {
   const key = 'x'.repeat(32);
   let version = 0;
+  let financialRequests = 0;
+  const financialDetailRequests = [];
+  let voucherPresetAmountsCzk = [300, 500, 1000, 2000];
   let serviceAreas = { mode: 'nearest', polygons: {} };
+  const financialSummary = {
+    generatedAt: '2025-01-01T00:00:00.000Z',
+    rides: { count: 1, revenueCzk: 100, cashCzk: 100, cardCzk: 0, walletCzk: 0 },
+    wallets: { accounts: 0, positiveAccounts: 0, balanceCzk: 0, reservedCzk: 0, rideReservedCzk: 0,
+      refundReservedCzk: 0, availableCzk: 0, balances: {} },
+    topups: { count: 0, pendingCount: 0, failedCount: 0, paidCzk: 0, refundedCzk: 0,
+      netReceivedCzk: 0, bonusCzk: 0 },
+    vouchers: { soldCount: 0, paidCzk: 0, bonusCzk: 0, valueCzk: 0, outstandingCount: 0,
+      outstandingCzk: 0, redeemedCount: 0, invalidCount: 0, cancelledCount: 0, refundedCount: 0, pendingCount: 0 },
+    discounts: { count: 0, amountCzk: 0 },
+    rideCredit: { amountCzk: 0 },
+    refunds: { count: 0, amountCzk: 0, pendingCount: 0, pendingCzk: 0 },
+  };
   const upstream = createServer(async (req, res) => {
     assert.equal(req.headers['x-taxi-staff-authorization'], `Bearer ${key}`);
     res.setHeader('Content-Type', 'application/json');
@@ -607,6 +623,34 @@ test('shared staff management is owner-only and calendar login uses the existing
       return res.end(JSON.stringify({ drivers: [
         { username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] },
       ] }));
+    }
+    if (req.url === '/api/dispatch-staff/financial/summary') {
+      financialRequests++;
+      return res.end(JSON.stringify(financialSummary));
+    }
+    if (req.url === '/api/dispatch-staff/financial/settings') {
+      if (req.method === 'PUT') {
+        voucherPresetAmountsCzk = JSON.parse((await Array.fromAsync(req)).join('')).voucherPresetAmountsCzk;
+      }
+      return res.end(JSON.stringify({ voucherPresetAmountsCzk }));
+    }
+    if (req.url.startsWith('/api/dispatch-staff/financial/')) {
+      const body = req.method === 'POST' ? JSON.parse((await Array.fromAsync(req)).join('')) : null;
+      financialDetailRequests.push({ method: req.method, url: req.url, body });
+      if (req.method === 'POST') res.statusCode = 202;
+      if (req.url.startsWith('/api/dispatch-staff/financial/wallets')) {
+        return res.end(JSON.stringify({ wallets: [{ customerPhone: '+420777123456' }] }));
+      }
+      if (req.url.startsWith('/api/dispatch-staff/financial/vouchers')) {
+        return res.end(JSON.stringify({ vouchers: [{ code: 'TEST-CODE' }] }));
+      }
+      if (req.url.startsWith('/api/dispatch-staff/financial/payments')) {
+        return res.end(JSON.stringify({ payments: [], discrepancies: [] }));
+      }
+      if (req.url.startsWith('/api/dispatch-staff/financial/transactions')) {
+        return res.end(JSON.stringify({ transactions: [] }));
+      }
+      return res.end(JSON.stringify({ ok: true }));
     }
     if (req.url === '/sprava-tymu') {
       res.setHeader('Content-Type', 'text/html');
@@ -633,12 +677,42 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(staff.matches('GET', '/api/maps/tiles/10/557/346'), true);
   assert.equal(staff.matches('POST', '/api/maps/tiles/10/557/346'), false);
   assert.equal(staff.matches('GET', '/api/maps/tiles/../test'), false);
+  assert.equal(staff.matches('GET', '/api/dispatch-staff/financial/settings'), true);
+  assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/settings'), true);
   assert.equal(staff.matches('GET', '/api/dispatch-staff/sms-recipients'), false);
   assert.deepEqual(await (await staff.request('GET', '/api/dispatch-staff/sms-recipients')).json(), {
     drivers: [{ username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] }],
   });
   const { request, login, schedule } = await listen(t, ':memory:', null, { staff });
+  assert.equal((await request('/api/financial-summary')).status, 401);
+  assert.equal((await request('/api/dispatch-staff/financial/settings')).status, 401);
+  assert.equal((await request('/api/dispatch-staff/financial/wallets')).status, 401);
   const owner = await login('owner');
+  const financial = await request('/api/financial-summary', { cookie: owner });
+  assert.equal(financial.status, 200);
+  assert.deepEqual(await financial.json(), financialSummary);
+  assert.equal(financialRequests, 1);
+  const ownerVoucherSettings = await request('/api/dispatch-staff/financial/settings', { cookie: owner });
+  assert.equal(ownerVoucherSettings.status, 200);
+  assert.deepEqual(await ownerVoucherSettings.json(), { voucherPresetAmountsCzk: [300, 500, 1000, 2000] });
+  const updatedVoucherSettings = await request('/api/dispatch-staff/financial/settings', {
+    method: 'PUT', cookie: owner, body: { voucherPresetAmountsCzk: [300, 500, 750] },
+  });
+  assert.equal(updatedVoucherSettings.status, 200);
+  assert.deepEqual(await updatedVoucherSettings.json(), { voucherPresetAmountsCzk: [300, 500, 750] });
+  assert.deepEqual(voucherPresetAmountsCzk, [300, 500, 750]);
+  const filteredWallets = await request('/api/dispatch-staff/financial/wallets?from=2025-01-01&customer=777', { cookie: owner });
+  assert.equal(filteredWallets.status, 200);
+  assert.deepEqual(await filteredWallets.json(), { wallets: [{ customerPhone: '+420777123456' }] });
+  const refundRequest = await request('/api/dispatch-staff/financial/wallet-refunds', {
+    method: 'POST', cookie: owner, body: { phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba' },
+  });
+  assert.equal(refundRequest.status, 202);
+  assert.equal(financialDetailRequests.length, 2);
+  assert.equal(financialDetailRequests[0].url, '/api/dispatch-staff/financial/wallets?from=2025-01-01&customer=777');
+  assert.deepEqual(financialDetailRequests[1].body, {
+    phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba',
+  });
   assert.equal((await request('/sprava-tymu')).status, 401);
   const staffPage = await request('/sprava-tymu', { cookie: owner });
   assert.equal(staffPage.status, 200);
@@ -653,6 +727,17 @@ test('shared staff management is owner-only and calendar login uses the existing
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
   assert.equal((await loginResponse.json()).user.username, 'employee-test');
+  assert.equal((await request('/api/financial-summary', { cookie: driver })).status, 403);
+  assert.equal((await request('/api/dispatch-staff/financial/settings', { cookie: driver })).status, 403);
+  assert.equal((await request('/api/dispatch-staff/financial/settings', {
+    method: 'PUT', cookie: driver, body: { voucherPresetAmountsCzk: [300] },
+  })).status, 403);
+  assert.equal((await request('/api/dispatch-staff/financial/payments', { cookie: driver })).status, 403);
+  assert.equal((await request('/api/dispatch-staff/financial/ride-refunds', {
+    method: 'POST', cookie: driver, body: { rideId: 'ride-1', amountCzk: 100, externalReference: 'ref' },
+  })).status, 403);
+  assert.equal(financialRequests, 1);
+  assert.equal(financialDetailRequests.length, 2);
   const mapPath = '/api/driver/service-areas';
   assert.equal((await request(mapPath)).status, 401);
   assert.equal((await request(mapPath, { cookie: driver })).status, 403);

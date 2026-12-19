@@ -20,6 +20,9 @@ const driverShiftApprovalOpen = byId('driver-shift-approval-open');
 let user = null;
 let sessionReady = false;
 let accountVersion = 0;
+let ownerFinancialView = 'wallets';
+let ownerFinancialRows = [];
+let ownerFinancialRequest = 0;
 let ownerPendingPollTimer = null;
 let ownerPendingPollToken = 0;
 let ownerPendingPollInFlight = false;
@@ -1703,12 +1706,288 @@ function setOwnerWorkspace(workspace) {
   const bookings = workspace === 'bookings';
   const shifts = workspace === 'shifts';
   const assignments = workspace === 'assignments';
+  const financial = workspace === 'financial';
   byId('owner-shifts-tab').setAttribute('aria-pressed', String(shifts));
   byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
   byId('owner-assignments-tab').setAttribute('aria-pressed', String(assignments));
+  byId('owner-financial-tab').setAttribute('aria-pressed', String(financial));
   byId('owner-shifts-panel').hidden = !shifts;
   byId('owner-calendar-panel').hidden = !bookings;
   byId('owner-assignments-panel').hidden = !assignments;
+  byId('owner-financial-panel').hidden = !financial;
+}
+
+async function loadOwnerFinancialSummary() {
+  const version = accountVersion;
+  const root = byId('owner-financial-summary');
+  root.replaceChildren();
+  message('owner-financial-status', 'Načítám finanční souhrn z hlavní aplikace…');
+  try {
+    const [summary, voucherSettings] = await Promise.all([
+      api('financial-summary'),
+      api('dispatch-staff/financial/settings'),
+    ]);
+    if (version !== accountVersion || user?.role !== 'owner') return;
+    if (!Array.isArray(voucherSettings.voucherPresetAmountsCzk)) {
+      throw new Error('Nastavení předvolených hodnot poukazů má neplatný formát.');
+    }
+    byId('owner-voucher-settings-form').elements.voucherPresetAmountsCzk.value =
+      voucherSettings.voucherPresetAmountsCzk.join(', ');
+    const money = (amount) => `${Number(amount).toLocaleString('cs-CZ')} Kč`;
+    const groups = [
+      ['Dokončené jízdy', [
+        ['Počet jízd', summary.rides.count],
+        ['Tržby jízd celkem', money(summary.rides.revenueCzk)],
+        ['Hotovostní doplatky', money(summary.rides.cashCzk)],
+        ['Platby kartou', money(summary.rides.cardCzk)],
+        ['Kredit použitý na jízdy', money(summary.rides.walletCzk)],
+        ['Skutečně utracený kredit', money(summary.rideCredit.amountCzk)],
+      ]],
+      ['Kreditní peněženky', [
+        ['Počet peněženek', summary.wallets.accounts],
+        ['Zákazníci s kladným zůstatkem', summary.wallets.positiveAccounts],
+        ['Celkový zůstatek', money(summary.wallets.balanceCzk)],
+        ['Zaplacený kredit', money(summary.wallets.balances.paid ?? 0)],
+        ['Bonusový kredit', money(summary.wallets.balances.bonus ?? 0)],
+        ['Poukazový kredit', money(summary.wallets.balances.voucher ?? 0)],
+        ['Rezervovaný kredit', money(summary.wallets.reservedCzk)],
+        ['Rezervace na jízdách', money(summary.wallets.rideReservedCzk)],
+        ['Rezervováno na vrácení', money(summary.wallets.refundReservedCzk)],
+        ['Dostupný kredit', money(summary.wallets.availableCzk)],
+        ['Celkem dobití', money(summary.topups.paidCzk)],
+        ['Bonusy k dobití', money(summary.topups.bonusCzk)],
+        ['Čekající dobití', summary.topups.pendingCount],
+        ['Neúspěšná dobití', summary.topups.failedCount],
+        ['Čistě přijatá dobití', money(summary.topups.netReceivedCzk)],
+      ]],
+      ['Dárkové poukazy', [
+        ['Počet prodaných', summary.vouchers.soldCount],
+        ['Přijaté platby', money(summary.vouchers.paidCzk)],
+        ['Připsané bonusy', money(summary.vouchers.bonusCzk)],
+        ['Vystavená hodnota', money(summary.vouchers.valueCzk)],
+        ['Nevyčerpaná hodnota', money(summary.vouchers.outstandingCzk)],
+        ['Aktivní poukazy', summary.vouchers.outstandingCount],
+        ['Uplatněné poukazy', summary.vouchers.redeemedCount],
+        ['Neplatné poukazy', summary.vouchers.invalidCount],
+        ['Stornované poukazy', summary.vouchers.cancelledCount],
+        ['Čekající nákupy', summary.vouchers.pendingCount],
+      ]],
+      ['Slevy a vrácení', [
+        ['Použité slevové kódy', summary.discounts.count],
+        ['Hodnota promo slev', money(summary.discounts.amountCzk)],
+        ['Vrácený kredit', money(summary.refunds.amountCzk)],
+        ['Počet vrácení', summary.refunds.count],
+        ['Čekající ruční vrácení', money(summary.refunds.pendingCzk)],
+        ['Čistě přijatá dobití', money(summary.topups.netReceivedCzk)],
+      ]],
+    ];
+    for (const [title, rows] of groups) {
+      const section = document.createElement('section');
+      section.className = 'financial-summary-group';
+      const heading = document.createElement('h3');
+      heading.textContent = title;
+      const cards = document.createElement('div');
+      cards.className = 'financial-summary-cards';
+      for (const [label, value] of rows) {
+        const card = document.createElement('article');
+        card.className = 'financial-summary-card';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const amount = document.createElement('strong');
+        amount.textContent = value;
+        card.append(name, amount);
+        cards.append(card);
+      }
+      section.append(heading, cards);
+      root.append(section);
+    }
+    const updated = document.createElement('p');
+    updated.className = 'financial-summary-updated';
+    updated.textContent = `Aktualizováno ${new Date(summary.generatedAt).toLocaleString('cs-CZ')}. Souhrn není účetní závěrka.`;
+    root.append(updated);
+    message('owner-financial-status');
+  } catch (error) {
+    if (version === accountVersion) accountError('owner-financial-status', error, version);
+  }
+}
+
+function financialQuery() {
+  const query = new URLSearchParams();
+  for (const [key, value] of new FormData(byId('owner-financial-filters'))) {
+    if (typeof value === 'string' && value.trim()) query.set(key, value.trim());
+  }
+  return query.toString();
+}
+
+function financialCell(value, key) {
+  if (value === null || value === undefined || value === '') return '—';
+  if (typeof value === 'number' && /(?:Czk|amount|balance|reserved|received|refunded|value|discount)/i.test(key)) {
+    return `${value.toLocaleString('cs-CZ')} Kč`;
+  }
+  if (typeof value === 'number' && Number.isFinite(value)) return value.toLocaleString('cs-CZ');
+  if (typeof value === 'boolean') return value ? 'Ano' : 'Ne';
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value)) {
+    return new Date(value).toLocaleString('cs-CZ');
+  }
+  return String(value);
+}
+
+function appendFinancialTable(root, title, rows, columns) {
+  if (title) {
+    const heading = document.createElement('h3');
+    heading.textContent = title;
+    root.append(heading);
+  }
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'Pro zvolené filtry nebyly nalezeny žádné záznamy.';
+    root.append(empty);
+    return;
+  }
+  const table = document.createElement('table');
+  const head = document.createElement('thead');
+  const headerRow = document.createElement('tr');
+  for (const [, label] of columns) {
+    const cell = document.createElement('th');
+    cell.scope = 'col';
+    cell.textContent = label;
+    headerRow.append(cell);
+  }
+  head.append(headerRow);
+  const body = document.createElement('tbody');
+  for (const row of rows) {
+    const tableRow = document.createElement('tr');
+    for (const [key] of columns) {
+      const cell = document.createElement('td');
+      let value = row[key];
+      if (key === 'redemptions' && Array.isArray(value)) value = value.length;
+      cell.textContent = financialCell(value, key);
+      tableRow.append(cell);
+    }
+    body.append(tableRow);
+  }
+  table.append(head, body);
+  root.append(table);
+}
+
+async function loadOwnerFinancialDetail() {
+  const version = accountVersion;
+  const request = ++ownerFinancialRequest;
+  const root = byId('owner-financial-detail');
+  root.replaceChildren();
+  message('owner-financial-status', 'Načítám finanční evidenci…');
+  const query = financialQuery();
+  const suffix = query ? `?${query}` : '';
+  const endpoints = {
+    wallets: `dispatch-staff/financial/wallets${suffix}`,
+    vouchers: `dispatch-staff/financial/vouchers${suffix}`,
+    payments: `dispatch-staff/financial/payments${suffix}`,
+    transactions: `dispatch-staff/financial/transactions${suffix}`,
+  };
+  try {
+    const data = await api(endpoints[ownerFinancialView]);
+    if (version !== accountVersion || request !== ownerFinancialRequest || user?.role !== 'owner') return;
+    if (ownerFinancialView === 'wallets') {
+      ownerFinancialRows = data.wallets;
+      appendFinancialTable(root, 'Zůstatky zákazníků', data.wallets, [
+        ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['balanceCzk', 'Zůstatek'],
+        ['reservedCzk', 'Rezervováno'], ['availableCzk', 'Dostupné'], ['positive', 'Kladný zůstatek'],
+      ]);
+    } else if (ownerFinancialView === 'vouchers') {
+      const redemptions = data.vouchers.flatMap((voucher) => voucher.redemptions.map((redemption) => ({
+        ...redemption, recordType: 'redemption', voucherCode: voucher.code,
+      })));
+      ownerFinancialRows = [
+        ...data.vouchers.map((voucher) => ({ ...voucher, recordType: 'voucher' })),
+        ...redemptions,
+      ];
+      appendFinancialTable(root, 'Poukazy a uplatnění', data.vouchers, [
+        ['purchasedAt', 'Zakoupeno'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
+        ['valueCzk', 'Hodnota'], ['remainingCzk', 'Zbývá'], ['state', 'Stav'],
+        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['redemptions', 'Počet uplatnění'],
+      ]);
+      appendFinancialTable(root, 'Historie uplatnění', redemptions, [
+        ['redeemedAt', 'Datum uplatnění'], ['voucherCode', 'Kód poukazu'],
+        ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['amountCzk', 'Uplatněná hodnota'],
+      ]);
+    } else if (ownerFinancialView === 'payments') {
+      ownerFinancialRows = [...data.payments, ...data.discrepancies.map((row) => ({
+        ...row, recordType: 'discrepancy', description: row.description,
+      }))];
+      appendFinancialTable(root, 'Platby a refundace', data.payments, [
+        ['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
+        ['recordType', 'Typ záznamu'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka'],
+        ['receivedCzk', 'Přijato'], ['refundedCzk', 'Vráceno'], ['status', 'Stav'],
+        ['refundStatus', 'Stav refundace'], ['refundReference', 'Reference'],
+      ]);
+      appendFinancialTable(root, 'Nesrovnalosti', data.discrepancies, [
+        ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['code', 'Typ'],
+        ['description', 'Popis'], ['amountCzk', 'Částka'], ['status', 'Stav'],
+      ]);
+    } else {
+      ownerFinancialRows = data.transactions;
+      appendFinancialTable(root, 'Historie peněženek', data.transactions, [
+        ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
+        ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka'],
+        ['state', 'Stav'], ['type', 'Typ'], ['reason', 'Důvod'], ['externalReference', 'Reference'],
+      ]);
+    }
+    message('owner-financial-status');
+  } catch (error) {
+    if (version === accountVersion && request === ownerFinancialRequest) accountError('owner-financial-status', error, version);
+  }
+}
+
+function exportOwnerFinancialCsv() {
+  const columns = ownerFinancialView === 'wallets'
+    ? [['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['balanceCzk', 'Zůstatek Kč'],
+      ['reservedCzk', 'Rezervováno Kč'], ['availableCzk', 'Dostupné Kč'], ['positive', 'Kladný zůstatek']]
+    : ownerFinancialView === 'vouchers'
+      ? [['purchasedAt', 'Zakoupeno'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
+        ['valueCzk', 'Hodnota Kč'], ['remainingCzk', 'Zbývá Kč'], ['state', 'Stav'],
+        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['recordType', 'Typ záznamu'],
+        ['redeemedAt', 'Uplatněno'], ['voucherCode', 'Kód poukazu'], ['customerName', 'Zákazník'],
+        ['customerPhone', 'Telefon'], ['amountCzk', 'Částka Kč']]
+      : ownerFinancialView === 'payments'
+        ? [['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
+          ['recordType', 'Typ'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka Kč'],
+          ['receivedCzk', 'Přijato Kč'], ['refundedCzk', 'Vráceno Kč'], ['status', 'Stav'],
+          ['description', 'Popis nesrovnalosti']]
+        : [['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
+          ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka Kč'],
+          ['state', 'Stav'], ['type', 'Typ'], ['reason', 'Důvod'], ['externalReference', 'Reference']];
+  const escape = (value) => {
+    let text = value === null || value === undefined ? '' : String(value);
+    if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
+    return `"${text.replace(/"/g, '""')}"`;
+  };
+  const csv = [columns.map(([, label]) => escape(label)).join(','),
+    ...ownerFinancialRows.map((row) => columns.map(([key]) => escape(row[key])).join(','))].join('\r\n');
+  const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `finance-${ownerFinancialView}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(url);
+}
+
+async function submitOwnerFinancialAction(form, endpoint, amountField = null) {
+  const button = form.querySelector('[type="submit"]');
+  button.disabled = true;
+  message('owner-financial-action-status', 'Zpracovávám finanční akci…');
+  try {
+    const body = Object.fromEntries(new FormData(form));
+    if (amountField) body[amountField] = Number(body[amountField]);
+    const result = await api(endpoint, 'POST', body);
+    form.reset();
+    message('owner-financial-action-status', result.message ?? 'Finanční akce byla zaevidována.');
+    await Promise.all([loadOwnerFinancialSummary(), loadOwnerFinancialDetail()]);
+  } catch (error) {
+    message('owner-financial-action-status', error.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 
 async function loadFleetAssignments() {
@@ -1796,6 +2075,62 @@ byId('owner-calendar-tab').addEventListener('click', () => {
 byId('owner-assignments-tab').addEventListener('click', () => {
   setOwnerWorkspace('assignments');
   void loadFleetAssignments();
+});
+byId('owner-financial-tab').addEventListener('click', () => {
+  setOwnerWorkspace('financial');
+  void Promise.all([loadOwnerFinancialSummary(), loadOwnerFinancialDetail()]);
+});
+byId('refresh-owner-financial').addEventListener('click', () => withButton(byId('refresh-owner-financial'), async () => {
+  await Promise.all([loadOwnerFinancialSummary(), loadOwnerFinancialDetail()]);
+}));
+byId('owner-financial-filters').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void loadOwnerFinancialDetail();
+});
+for (const tab of document.querySelectorAll('[data-financial-view]')) {
+  tab.addEventListener('click', () => {
+    ownerFinancialView = tab.dataset.financialView;
+    for (const candidate of document.querySelectorAll('[data-financial-view]')) {
+      candidate.setAttribute('aria-pressed', String(candidate === tab));
+    }
+    void loadOwnerFinancialDetail();
+  });
+}
+byId('owner-financial-export').addEventListener('click', exportOwnerFinancialCsv);
+byId('owner-voucher-settings-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = form.querySelector('[type="submit"]');
+  const field = form.elements.voucherPresetAmountsCzk;
+  const amounts = field.value.split(',').map((value) => value.trim()).map(Number);
+  if (amounts.some((amount) => !Number.isSafeInteger(amount) || amount < 100 || amount > 50000)
+      || new Set(amounts).size !== amounts.length || amounts.length < 1 || amounts.length > 12) {
+    message('owner-voucher-settings-status', 'Zadejte 1 až 12 jedinečných celočíselných částek od 100 do 50 000 Kč.', true);
+    return;
+  }
+  void withButton(button, async () => {
+    try {
+      const result = await api('dispatch-staff/financial/settings', 'PUT', {
+        voucherPresetAmountsCzk: amounts,
+      });
+      field.value = result.voucherPresetAmountsCzk.join(', ');
+      message('owner-voucher-settings-status', 'Předvolené hodnoty byly uloženy.');
+    } catch (error) {
+      showError('owner-voucher-settings-status', error);
+    }
+  });
+});
+byId('owner-wallet-refund-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void submitOwnerFinancialAction(event.currentTarget, 'dispatch-staff/financial/wallet-refunds', 'amountCzk');
+});
+byId('owner-wallet-refund-complete-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void submitOwnerFinancialAction(event.currentTarget, 'dispatch-staff/financial/wallet-refunds/complete');
+});
+byId('owner-ride-refund-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void submitOwnerFinancialAction(event.currentTarget, 'dispatch-staff/financial/ride-refunds', 'amountCzk');
 });
 byId('edit-driver-day').addEventListener('click', () => {
   if (driverDay.value && driverDay.value >= localDay(Date.now())) void openDayAvailability(driverDay.value);

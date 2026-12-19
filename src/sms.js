@@ -17,7 +17,9 @@ const smsErrors = {
   13: 'Neautorizované číslo odesílatele',
 };
 
-export function createSmsBranaSender({ login, password, senderId, fetchImpl = fetch } = {}) {
+export function createSmsBranaSender({ login, password, senderId, fetchImpl } = {}) {
+  const testMode = process.env.NODE_ENV === 'test' || Boolean(process.env.NODE_TEST_CONTEXT)
+    || /(?:^|[\\/])[^\\/]+\.test\.[cm]?js$/.test(process.argv[1] ?? '');
   const configured = typeof login === 'string' && login.trim().length > 0
     && typeof password === 'string' && password.length > 0;
   return {
@@ -28,6 +30,9 @@ export function createSmsBranaSender({ login, password, senderId, fetchImpl = fe
       if (typeof body !== 'string' || !body.trim() || body.length > 1600) {
         throw new Error('Text SMS je prázdný nebo příliš dlouhý.');
       }
+      if (testMode && typeof fetchImpl !== 'function') {
+        throw new Error('Automatický test vyžaduje simulovaný SMS transport.');
+      }
       const parts = new Intl.DateTimeFormat('en-GB', {
         timeZone: 'Europe/Prague', year: 'numeric', month: '2-digit', day: '2-digit',
         hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
@@ -35,16 +40,18 @@ export function createSmsBranaSender({ login, password, senderId, fetchImpl = fe
       const part = (type) => parts.find((item) => item.type === type).value;
       const time = `${part('year')}${part('month')}${part('day')}T${part('hour')}${part('minute')}${part('second')}`;
       const salt = randomBytes(16).toString('hex');
-      const auth = createHash('md5').update(password + time + salt).digest('hex');
-      const url = new URL('https://api.smsbrana.cz/smsconnect/');
+      const requestLogin = testMode ? 'test-login' : login.trim();
+      const requestPassword = testMode ? 'test-password' : password;
+      const auth = createHash('md5').update(requestPassword + time + salt).digest('hex');
+      const url = new URL(testMode ? 'https://smsbrana.invalid/smsconnect/' : 'https://api.smsbrana.cz/smsconnect/');
       url.search = new URLSearchParams({
-        login: login.trim(), time, salt, auth, action: 'send_sms', number: to,
+        login: requestLogin, time, salt, auth, action: 'send_sms', number: to,
         message: body, data_code: 'ucs2', delivery_report: '1', user_id: randomUUID(),
         ...(senderId?.trim() ? { sender_id: senderId.trim() } : {}),
       }).toString();
       let response;
       try {
-        response = await fetchImpl(url.href, { signal: AbortSignal.timeout(10000), redirect: 'error' });
+        response = await (fetchImpl ?? fetch)(url.href, { signal: AbortSignal.timeout(10000), redirect: 'error' });
       } catch {
         throw new Error('Spojení se SMSbrána.cz selhalo nebo vypršel čas. Přijetí SMS není potvrzené.');
       }

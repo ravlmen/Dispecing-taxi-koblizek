@@ -182,6 +182,22 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .owner-workspace-nav a:hover, .owner-workspace-nav button:hover, .driver-workspace-nav button:hover { border-color: #8294a7; }
 .owner-workspace-nav a[aria-current="page"], .owner-workspace-nav button[aria-pressed="true"], .driver-workspace-nav button[aria-pressed="true"] { background: var(--dispatch-yellow); border-color: #906500; }
 .owner-workspace-nav small { color: #40434a; font-weight: 500; }
+.financial-summary-grid { display: grid; gap: 1rem; }
+.financial-summary-group h3 { margin-bottom: .65rem; }
+.financial-summary-cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .65rem; }
+.financial-summary-card { display: grid; gap: .45rem; padding: .8rem 1rem; border: 1px solid var(--dispatch-border); border-radius: .75rem; background: var(--dispatch-surface); }
+.financial-summary-card span { color: #40434a; font-size: .9rem; }
+.financial-summary-card strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
+.financial-summary-updated { color: #55575c; font-size: .85rem; }
+.financial-detail-nav { margin: 1rem 0; }
+.financial-filters { align-items: end; }
+.financial-detail-table { max-width: 100%; margin: 1rem 0; overflow-x: auto; }
+.financial-detail-table table { width: 100%; border-collapse: collapse; }
+.financial-detail-table th, .financial-detail-table td { padding: .55rem .7rem; border: 1px solid var(--dispatch-border); text-align: start; vertical-align: top; }
+.financial-detail-table th { background: var(--dispatch-surface); }
+.financial-detail-table td { overflow-wrap: anywhere; }
+.financial-refund-tools { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--dispatch-border); }
+.financial-refund-tools form { margin: .75rem 0; }
 .owner-workspace-card {
   min-width: 0;
   margin: .85rem 0;
