@@ -14,6 +14,7 @@ const internalRoutes = new Set([
   'GET /api/dispatch-staff/financial/vouchers',
   'GET /api/dispatch-staff/financial/payments',
   'GET /api/dispatch-staff/financial/transactions',
+  'GET /api/dispatch-staff/financial/topups/:id/receipt/pdf',
   'POST /api/dispatch-staff/financial/wallet-refunds',
   'POST /api/dispatch-staff/financial/wallet-refunds/complete',
   'POST /api/dispatch-staff/financial/ride-refunds',
@@ -28,6 +29,7 @@ const internalRoutes = new Set([
   'POST /api/dispatch-staff/financial/vouchers/promotional',
   'POST /api/dispatch-staff/financial/vouchers/:id/deactivate',
   'GET /api/dispatch-staff/financial/vouchers/:id/pdf',
+  'GET /api/dispatch-staff/financial/vouchers/:id/receipt/pdf',
   'GET /api/dispatch-staff/financial/vouchers/series/:series/zip',
 ]);
 const financialRoutes = new Set([...internalRoutes].filter((route) => route.includes('/financial/')));
@@ -37,8 +39,9 @@ const discountOrVoucherRoute = (method, path) =>
   || (method === 'PUT' && /^\/api\/dispatch-staff\/discount-codes\/[^/]+(?:\/active)?$/.test(path))
   || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/promotional$/.test(path))
   || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/deactivate$/.test(path))
-  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/pdf$/.test(path))
-  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/series\/[^/]+\/zip$/.test(path));
+  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:receipt\/)?pdf$/.test(path))
+  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/series\/[^/]+\/zip$/.test(path))
+  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/topups\/[^/]+\/receipt\/pdf$/.test(path));
 
 export function createStaffClient(base, key) {
   const url = new URL(base);

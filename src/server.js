@@ -587,11 +587,18 @@ export function createApp(filename, accounts, publicUrl = null, {
           : path.endsWith('.css') ? ['text/css']
           : path.endsWith('/pdf') ? ['application/pdf']
           : path.endsWith('/zip') ? ['application/zip'] : ['application/json'];
-        if (!types.includes(type) && !(path.startsWith('/api/maps/tiles/') && !upstream.ok && type === 'application/json')
+        if (!types.includes(type) && !(!upstream.ok && type === 'application/json')
             && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
         const content = path === '/sprava-tymu' && upstream.ok
           ? brandStaffPage(await upstream.text()) : Buffer.from(await upstream.arrayBuffer());
-        res.writeHead(upstream.status, { 'Content-Type': type?.startsWith('image/') ? type : `${type ?? 'application/json'}; charset=utf-8` });
+        const disposition = upstream.headers.get('content-disposition');
+        const headers = { 'Content-Type': type?.startsWith('image/') || type === 'application/pdf' || type === 'application/zip'
+          ? type : `${type ?? 'application/json'}; charset=utf-8` };
+        if (path.startsWith('/api/dispatch-staff/financial/')) headers['Cache-Control'] = 'private, no-store';
+        if (upstream.ok && disposition && /^(inline|attachment); filename="[A-Za-z0-9_.-]+"$/.test(disposition)) {
+          headers['Content-Disposition'] = disposition;
+        }
+        res.writeHead(upstream.status, headers);
         return res.end(content);
       }
 

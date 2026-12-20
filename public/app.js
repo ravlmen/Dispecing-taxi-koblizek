@@ -1738,10 +1738,12 @@ function localDateTimeIso(value) {
 }
 
 async function loadOwnerDiscounts() {
+  const version = accountVersion;
   const root = byId('owner-discounts-list');
   root.textContent = 'Načítám slevové akce…';
   try {
     const { codes } = await api('dispatch-staff/discount-codes');
+    if (version !== accountVersion || user?.role !== 'owner') return;
     root.replaceChildren();
     if (!codes.length) {
       const empty = document.createElement('p');
@@ -1758,7 +1760,7 @@ async function loadOwnerDiscounts() {
       const discount = code.kind === 'percent' ? `${code.valueCzk} %` : `${code.valueCzk} Kč`;
       const validity = `${code.startsAt ? new Date(code.startsAt).toLocaleString('cs-CZ') : 'ihned'} – ${code.endsAt ? new Date(code.endsAt).toLocaleString('cs-CZ') : 'bez konce'}`;
       const limits = `Celkem: ${code.totalLimit ?? 'neomezeno'} · / zákazník: ${code.perCustomerLimit ?? 'neomezeno'}`;
-      const state = `${code.active ? 'Aktivní' : 'Neaktivní'} · použití ${code.usageCount ?? 0}`;
+      const state = `${code.active ? 'Aktivní' : 'Neaktivní'} · použití ${code.usageCount ?? 0} · úspora ${code.totalDiscountCzk ?? 0} Kč`;
       const cells = [name + '\n' + code.code, discount, validity, limits, state];
       for (const text of cells) {
         const cell = document.createElement('td');
@@ -1803,15 +1805,17 @@ async function loadOwnerDiscounts() {
     root.append(table);
     message('owner-discounts-status');
   } catch (error) {
-    accountError('owner-discounts-status', error, accountVersion);
+    accountError('owner-discounts-status', error, version);
   }
 }
 
 async function loadOwnerPromotionalVouchers() {
+  const version = accountVersion;
   const root = byId('owner-vouchers-list');
   root.textContent = 'Načítám poukazy…';
   try {
     const { vouchers } = await api('dispatch-staff/financial/vouchers');
+    if (version !== accountVersion || user?.role !== 'owner') return;
     const promotional = vouchers.filter((voucher) => voucher.metadata?.source === 'promotional');
     root.replaceChildren();
     if (!promotional.length) {
@@ -1821,7 +1825,7 @@ async function loadOwnerPromotionalVouchers() {
       return;
     }
     const table = document.createElement('table');
-    table.innerHTML = '<thead><tr><th>Série</th><th>Kód</th><th>Hodnota</th><th>Vytvořeno</th><th>Platnost</th><th>Stav</th><th>Akce</th></tr></thead>';
+    table.innerHTML = '<thead><tr><th>Série</th><th>Kód</th><th>Hodnota</th><th>Vytvořeno</th><th>Platnost</th><th>Stav</th><th>Uplatnění</th><th>Akce</th></tr></thead>';
     const body = document.createElement('tbody');
     for (const voucher of promotional) {
       const row = document.createElement('tr');
@@ -1832,17 +1836,24 @@ async function loadOwnerPromotionalVouchers() {
         voucher.createdAt ? new Date(voucher.createdAt).toLocaleString('cs-CZ') : '—',
         voucher.expiresAt ? new Date(voucher.expiresAt).toLocaleString('cs-CZ') : '—',
         voucher.state,
+        voucher.redemptions?.map((entry) => `${entry.customerName || entry.customerPhone} · ${new Date(entry.redeemedAt).toLocaleString('cs-CZ')} · ${entry.amountCzk} Kč`).join('\n') || '—',
       ]) {
         const cell = document.createElement('td');
+        cell.style.whiteSpace = 'pre-line';
         cell.textContent = text;
         row.append(cell);
       }
       const actions = document.createElement('td');
       const pdf = document.createElement('a');
-      pdf.textContent = 'PDF';
+      pdf.textContent = 'Náhled PDF';
       pdf.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/pdf`;
       pdf.target = '_blank';
-      actions.append(pdf);
+      pdf.rel = 'noopener';
+      const download = document.createElement('a');
+      download.textContent = 'Stáhnout PDF';
+      download.href = pdf.href;
+      download.download = `poukaz-${voucher.code ?? voucher.id}.pdf`;
+      actions.append(pdf, document.createTextNode(' · '), download);
       if (voucher.state === 'active') {
         const deactivate = document.createElement('button');
         deactivate.type = 'button';
@@ -1871,7 +1882,7 @@ async function loadOwnerPromotionalVouchers() {
     }
     message('owner-vouchers-status');
   } catch (error) {
-    accountError('owner-vouchers-status', error, accountVersion);
+    accountError('owner-vouchers-status', error, version);
   }
 }
 
@@ -2019,7 +2030,33 @@ function appendFinancialTable(root, title, rows, columns) {
       const cell = document.createElement('td');
       let value = row[key];
       if (key === 'redemptions' && Array.isArray(value)) value = value.length;
-      cell.textContent = financialCell(value, key);
+      if (key === 'topupReceipt') {
+        if (row.recordType === 'wallet_topup' && row.paidAt && row.paymentId) {
+          const link = document.createElement('a');
+          link.textContent = 'Stáhnout potvrzení';
+          link.href = `/api/dispatch-staff/financial/topups/${encodeURIComponent(row.paymentId)}/receipt/pdf`;
+          link.download = '';
+          cell.append(link);
+        } else {
+          cell.textContent = '—';
+        }
+      } else if (key === 'documents') {
+        if (value) {
+          const voucherLink = document.createElement('a');
+          voucherLink.textContent = 'Stáhnout poukaz';
+          voucherLink.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/pdf`;
+          voucherLink.download = '';
+          const link = document.createElement('a');
+          link.textContent = 'Stáhnout doklad';
+          link.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/receipt/pdf`;
+          link.download = '';
+          cell.append(voucherLink, document.createTextNode(' · '), link);
+        } else {
+          cell.textContent = '—';
+        }
+      } else {
+        cell.textContent = financialCell(value, key);
+      }
       tableRow.append(cell);
     }
     body.append(tableRow);
@@ -2052,17 +2089,24 @@ async function loadOwnerFinancialDetail() {
         ['reservedCzk', 'Rezervováno'], ['availableCzk', 'Dostupné'], ['positive', 'Kladný zůstatek'],
       ]);
     } else if (ownerFinancialView === 'vouchers') {
-      const redemptions = data.vouchers.flatMap((voucher) => voucher.redemptions.map((redemption) => ({
+      const vouchers = data.vouchers.map((voucher) => ({
+        ...voucher,
+        sourceLabel: voucher.metadata?.source === 'promotional' ? 'Propagační'
+          : voucher.paymentId ? 'Zakoupený'
+          : voucher.state === 'pending' ? 'Nákup – čeká na platbu' : 'Neznámý',
+        documents: voucher.metadata?.source !== 'promotional' && voucher.paymentStatus === 'paid',
+      }));
+      const redemptions = vouchers.flatMap((voucher) => voucher.redemptions.map((redemption) => ({
         ...redemption, recordType: 'redemption', voucherCode: voucher.code,
       })));
       ownerFinancialRows = [
-        ...data.vouchers.map((voucher) => ({ ...voucher, recordType: 'voucher' })),
+        ...vouchers.map((voucher) => ({ ...voucher, recordType: 'voucher' })),
         ...redemptions,
       ];
-      appendFinancialTable(root, 'Poukazy a uplatnění', data.vouchers, [
-        ['purchasedAt', 'Zakoupeno'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
+      appendFinancialTable(root, 'Poukazy a uplatnění', vouchers, [
+        ['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
         ['valueCzk', 'Hodnota'], ['remainingCzk', 'Zbývá'], ['state', 'Stav'],
-        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['redemptions', 'Počet uplatnění'],
+        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['redemptions', 'Počet uplatnění'], ['documents', 'Doklad'],
       ]);
       appendFinancialTable(root, 'Historie uplatnění', redemptions, [
         ['redeemedAt', 'Datum uplatnění'], ['voucherCode', 'Kód poukazu'],
@@ -2076,7 +2120,7 @@ async function loadOwnerFinancialDetail() {
         ['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
         ['recordType', 'Typ záznamu'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka'],
         ['receivedCzk', 'Přijato'], ['refundedCzk', 'Vráceno'], ['status', 'Stav'],
-        ['refundStatus', 'Stav refundace'], ['refundReference', 'Reference'],
+        ['refundStatus', 'Stav refundace'], ['refundReference', 'Reference'], ['topupReceipt', 'Potvrzení dobití'],
       ]);
       appendFinancialTable(root, 'Nesrovnalosti', data.discrepancies, [
         ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['code', 'Typ'],
@@ -2101,7 +2145,7 @@ function exportOwnerFinancialCsv() {
     ? [['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['balanceCzk', 'Zůstatek Kč'],
       ['reservedCzk', 'Rezervováno Kč'], ['availableCzk', 'Dostupné Kč'], ['positive', 'Kladný zůstatek']]
     : ownerFinancialView === 'vouchers'
-      ? [['purchasedAt', 'Zakoupeno'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
+      ? [['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
         ['valueCzk', 'Hodnota Kč'], ['remainingCzk', 'Zbývá Kč'], ['state', 'Stav'],
         ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['recordType', 'Typ záznamu'],
         ['redeemedAt', 'Uplatněno'], ['voucherCode', 'Kód poukazu'], ['customerName', 'Zákazník'],
@@ -2390,6 +2434,13 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   renderShiftDraft();
   message('shift-draft-status');
   byId('owner-shift-requests').replaceChildren();
+  byId('owner-discounts-list').replaceChildren();
+  byId('owner-vouchers-list').replaceChildren();
+  byId('owner-discount-form').reset();
+  byId('owner-promo-vouchers-form').reset();
+  byId('owner-discount-cancel').hidden = true;
+  message('owner-discounts-status');
+  message('owner-vouchers-status');
   ownerShiftRequests = [];
   if (ownerShiftDeleteDialog.open) ownerShiftDeleteDialog.close();
   byId('fleet-status').replaceChildren();

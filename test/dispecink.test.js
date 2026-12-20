@@ -634,6 +634,30 @@ test('shared staff management is owner-only and calendar login uses the existing
       }
       return res.end(JSON.stringify({ voucherPresetAmountsCzk }));
     }
+    if (req.url === '/api/dispatch-staff/financial/vouchers/test/pdf') {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'inline; filename="darek-test.pdf"');
+      return res.end('%PDF-test');
+    }
+    if (req.url === '/api/dispatch-staff/financial/vouchers/test/receipt/pdf') {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="potvrzeni-test.pdf"');
+      return res.end('%PDF-receipt');
+    }
+    if (req.url === '/api/dispatch-staff/financial/topups/test/receipt/pdf') {
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', 'attachment; filename="dobiti-test.pdf"');
+      return res.end('%PDF-topup');
+    }
+    if (req.url === '/api/dispatch-staff/financial/vouchers/series/test/zip') {
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', 'attachment; filename="test.zip"');
+      return res.end('zip-test');
+    }
+    if (req.url === '/api/dispatch-staff/financial/vouchers/missing/pdf') {
+      res.statusCode = 404;
+      return res.end(JSON.stringify({ error: 'Poukaz nebyl nalezen.' }));
+    }
     if (req.url.startsWith('/api/dispatch-staff/financial/')) {
       const body = req.method === 'POST' ? JSON.parse((await Array.fromAsync(req)).join('')) : null;
       financialDetailRequests.push({ method: req.method, url: req.url, body });
@@ -688,6 +712,33 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal((await request('/api/dispatch-staff/financial/settings')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/wallets')).status, 401);
   const owner = await login('owner');
+  const pdfPath = '/api/dispatch-staff/financial/vouchers/test/pdf';
+  assert.equal((await request(pdfPath)).status, 401);
+  const pdf = await request(pdfPath, { cookie: owner });
+  assert.equal(pdf.status, 200);
+  assert.equal(pdf.headers.get('content-type'), 'application/pdf');
+  assert.equal(pdf.headers.get('content-disposition'), 'inline; filename="darek-test.pdf"');
+  assert.equal(await pdf.text(), '%PDF-test');
+  const receiptPath = '/api/dispatch-staff/financial/vouchers/test/receipt/pdf';
+  assert.equal((await request(receiptPath)).status, 401);
+  const receipt = await request(receiptPath, { cookie: owner });
+  assert.equal(receipt.status, 200);
+  assert.equal(receipt.headers.get('cache-control'), 'private, no-store');
+  assert.equal(receipt.headers.get('content-disposition'), 'attachment; filename="potvrzeni-test.pdf"');
+  assert.equal(await receipt.text(), '%PDF-receipt');
+  const topupReceiptPath = '/api/dispatch-staff/financial/topups/test/receipt/pdf';
+  assert.equal((await request(topupReceiptPath)).status, 401);
+  const topupReceipt = await request(topupReceiptPath, { cookie: owner });
+  assert.equal(topupReceipt.status, 200);
+  assert.equal(topupReceipt.headers.get('cache-control'), 'private, no-store');
+  assert.equal(topupReceipt.headers.get('content-disposition'), 'attachment; filename="dobiti-test.pdf"');
+  assert.equal(await topupReceipt.text(), '%PDF-topup');
+  const zip = await request('/api/dispatch-staff/financial/vouchers/series/test/zip', { cookie: owner });
+  assert.equal(zip.headers.get('content-disposition'), 'attachment; filename="test.zip"');
+  assert.equal(await zip.text(), 'zip-test');
+  const missingPdf = await request('/api/dispatch-staff/financial/vouchers/missing/pdf', { cookie: owner });
+  assert.equal(missingPdf.status, 404);
+  assert.deepEqual(await missingPdf.json(), { error: 'Poukaz nebyl nalezen.' });
   const financial = await request('/api/financial-summary', { cookie: owner });
   assert.equal(financial.status, 200);
   assert.deepEqual(await financial.json(), financialSummary);
@@ -726,6 +777,9 @@ test('shared staff management is owner-only and calendar login uses the existing
     method: 'POST', body: { username: 'nickname', code: 'shared-test-password' },
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request(pdfPath, { cookie: driver })).status, 403);
+  assert.equal((await request(receiptPath, { cookie: driver })).status, 403);
+  assert.equal((await request(topupReceiptPath, { cookie: driver })).status, 403);
   assert.equal((await loginResponse.json()).user.username, 'employee-test');
   assert.equal((await request('/api/financial-summary', { cookie: driver })).status, 403);
   assert.equal((await request('/api/dispatch-staff/financial/settings', { cookie: driver })).status, 403);

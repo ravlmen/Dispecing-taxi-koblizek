@@ -27,37 +27,6 @@
         <a href="#ridici">Řidiči</a>
         <a href="#majitel">Majitel</a>
       </nav>
-      <section id="owner-discounts-panel" class="owner-workspace-card" aria-labelledby="owner-discounts-title" hidden>
-        <div class="account"><h2 id="owner-discounts-title">Slevové akce a kupóny</h2><button type="button" class="secondary" id="refresh-owner-discounts">Obnovit</button></div>
-        <form id="owner-discount-form" class="day-availability">
-          <input type="hidden" name="id">
-          <label>Název akce <input name="name" maxlength="80" required></label>
-          <label>Vlastní kód <input name="code" maxlength="40" pattern="[A-Za-z0-9_.-]+" required></label>
-          <label>Typ <select name="kind"><option value="percent">Procentní sleva</option><option value="fixed">Pevná částka Kč</option></select></label>
-          <label>Výše slevy <input name="valueCzk" type="number" min="1" max="50000" required></label>
-          <label>Začátek <input name="startsAt" type="datetime-local"></label>
-          <label>Konec <input name="endsAt" type="datetime-local"></label>
-          <label>Celkový limit <input name="totalLimit" type="number" min="1"></label>
-          <label>Limit na zákazníka <input name="perCustomerLimit" type="number" min="1"></label>
-          <label><input name="active" type="checkbox" checked> Aktivní akce</label>
-          <label><input name="stackable" type="checkbox"> Lze kombinovat s jinou slevou</label>
-          <div class="actions"><button type="submit">Uložit akci</button><button type="button" class="secondary" id="owner-discount-cancel" hidden>Zrušit úpravu</button></div>
-        </form>
-        <p class="message" id="owner-discounts-status" role="status"></p>
-        <div id="owner-discounts-list" class="financial-detail-table"></div>
-      </section>
-      <section id="owner-vouchers-panel" class="owner-workspace-card" aria-labelledby="owner-vouchers-title" hidden>
-        <div class="account"><h2 id="owner-vouchers-title">Dárkové poukazy</h2><button type="button" class="secondary" id="refresh-owner-vouchers">Obnovit</button></div>
-        <form id="owner-promo-vouchers-form" class="day-availability">
-          <label>Hodnota jednoho poukazu Kč <input name="valueCzk" type="number" min="100" max="50000" required></label>
-          <label>Počet kusů <input name="count" type="number" min="1" max="500" required></label>
-          <label>Platnost do <input name="expiresAt" type="datetime-local" required></label>
-          <label>Název série <input name="series" maxlength="80" required></label>
-          <button type="submit">Vygenerovat poukazy</button>
-        </form>
-        <p class="message" id="owner-vouchers-status" role="status"></p>
-        <div id="owner-vouchers-list" class="financial-detail-table"></div>
-      </section>
     </div>
   </header>
   <main class="wrap">
@@ -240,6 +209,37 @@
             <a href="/sprava-tymu#oblasti"><strong>Oblasti</strong><small>Mapa a hranice</small></a>
           </div>
         </nav>
+        <section id="owner-discounts-panel" class="owner-workspace-card" aria-labelledby="owner-discounts-title" hidden>
+          <div class="account"><h2 id="owner-discounts-title">Slevové akce a kupóny</h2><button type="button" class="secondary" id="refresh-owner-discounts">Obnovit</button></div>
+          <form id="owner-discount-form" class="day-availability">
+            <input type="hidden" name="id">
+            <label>Název akce <input name="name" maxlength="80" required></label>
+            <label>Vlastní kód (prázdné pole vytvoří nový kód) <input name="code" maxlength="40" pattern="[A-Za-z0-9_.-]+"></label>
+            <label>Typ <select name="kind"><option value="percent">Procentní sleva</option><option value="fixed">Pevná částka Kč</option></select></label>
+            <label>Výše slevy <input name="valueCzk" type="number" min="1" max="50000" required></label>
+            <label>Začátek <input name="startsAt" type="datetime-local"></label>
+            <label>Konec <input name="endsAt" type="datetime-local"></label>
+            <label>Celkový limit <input name="totalLimit" type="number" min="1"></label>
+            <label>Limit na zákazníka <input name="perCustomerLimit" type="number" min="1"></label>
+            <label><input name="active" type="checkbox" checked> Aktivní akce</label>
+            <label><input name="stackable" type="checkbox"> Lze kombinovat s jinou slevou</label>
+            <div class="actions"><button type="submit">Uložit akci</button><button type="button" class="secondary" id="owner-discount-cancel" hidden>Zrušit úpravu</button></div>
+          </form>
+          <p class="message" id="owner-discounts-status" role="status"></p>
+          <div id="owner-discounts-list" class="financial-detail-table"></div>
+        </section>
+        <section id="owner-vouchers-panel" class="owner-workspace-card" aria-labelledby="owner-vouchers-title" hidden>
+          <div class="account"><h2 id="owner-vouchers-title">Dárkové poukazy</h2><button type="button" class="secondary" id="refresh-owner-vouchers">Obnovit</button></div>
+          <form id="owner-promo-vouchers-form" class="day-availability">
+            <label>Hodnota jednoho poukazu Kč <input name="valueCzk" type="number" min="1" max="50000" required></label>
+            <label>Počet kusů (maximálně 500 v jedné sérii) <input name="count" type="number" min="1" max="500" required></label>
+            <label>Platnost do <input name="expiresAt" type="datetime-local" required></label>
+            <label>Název série <input name="series" maxlength="80" required></label>
+            <button type="submit">Vygenerovat poukazy</button>
+          </form>
+          <p class="message" id="owner-vouchers-status" role="status"></p>
+          <div id="owner-vouchers-list" class="financial-detail-table"></div>
+        </section>
         <section id="owner-financial-panel" class="owner-workspace-card" aria-labelledby="owner-financial-title" hidden>
           <div class="account">
             <h2 id="owner-financial-title">Finanční přehled</h2>
