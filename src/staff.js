@@ -21,8 +21,24 @@ const internalRoutes = new Set([
   'GET /api/dispatch-staff/vehicle-claims',
   'PUT /api/dispatch-staff/vehicle-claims',
   'PUT /api/dispatch-staff/vehicle-assignments',
+  'GET /api/dispatch-staff/discount-codes',
+  'POST /api/dispatch-staff/discount-codes',
+  'PUT /api/dispatch-staff/discount-codes/:id',
+  'PUT /api/dispatch-staff/discount-codes/:id/active',
+  'POST /api/dispatch-staff/financial/vouchers/promotional',
+  'POST /api/dispatch-staff/financial/vouchers/:id/deactivate',
+  'GET /api/dispatch-staff/financial/vouchers/:id/pdf',
+  'GET /api/dispatch-staff/financial/vouchers/series/:series/zip',
 ]);
 const financialRoutes = new Set([...internalRoutes].filter((route) => route.includes('/financial/')));
+const discountOrVoucherRoute = (method, path) =>
+  (method === 'GET' && /^\/api\/dispatch-staff\/discount-codes(?:\/[^/]+\/usage)?$/.test(path))
+  || (method === 'POST' && /^\/api\/dispatch-staff\/discount-codes$/.test(path))
+  || (method === 'PUT' && /^\/api\/dispatch-staff\/discount-codes\/[^/]+(?:\/active)?$/.test(path))
+  || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/promotional$/.test(path))
+  || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/deactivate$/.test(path))
+  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/pdf$/.test(path))
+  || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/series\/[^/]+\/zip$/.test(path));
 
 export function createStaffClient(base, key) {
   const url = new URL(base);
@@ -32,6 +48,7 @@ export function createStaffClient(base, key) {
     throw new Error('Zkontrolujte TAXI_STAFF_KEY a TAXI_STAFF_URL.');
   }
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`)
+    || discountOrVoucherRoute(method, path)
     || financialRoutes.has(`${method} ${path}`)
     || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));
   const request = (method, path, body, query) => {

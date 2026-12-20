@@ -584,7 +584,9 @@ export function createApp(filename, accounts, publicUrl = null, {
         const types = path.startsWith('/api/maps/tiles/') ? ['image/png', 'image/jpeg', 'image/webp']
           : path === '/sprava-tymu' ? ['text/html']
           : path.endsWith('.js') ? ['text/javascript', 'application/javascript']
-          : path.endsWith('.css') ? ['text/css'] : ['application/json'];
+          : path.endsWith('.css') ? ['text/css']
+          : path.endsWith('/pdf') ? ['application/pdf']
+          : path.endsWith('/zip') ? ['application/zip'] : ['application/json'];
         if (!types.includes(type) && !(path.startsWith('/api/maps/tiles/') && !upstream.ok && type === 'application/json')
             && upstream.status !== 204) throw new HttpError(502, 'Hlavní aplikace nevrátila očekávanou odpověď.');
         const content = path === '/sprava-tymu' && upstream.ok

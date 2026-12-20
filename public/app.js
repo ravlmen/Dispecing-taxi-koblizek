@@ -1707,14 +1707,172 @@ function setOwnerWorkspace(workspace) {
   const shifts = workspace === 'shifts';
   const assignments = workspace === 'assignments';
   const financial = workspace === 'financial';
+  const discounts = workspace === 'discounts';
+  const vouchers = workspace === 'vouchers';
   byId('owner-shifts-tab').setAttribute('aria-pressed', String(shifts));
   byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
   byId('owner-assignments-tab').setAttribute('aria-pressed', String(assignments));
   byId('owner-financial-tab').setAttribute('aria-pressed', String(financial));
+  byId('owner-discounts-tab').setAttribute('aria-pressed', String(discounts));
+  byId('owner-vouchers-tab').setAttribute('aria-pressed', String(vouchers));
   byId('owner-shifts-panel').hidden = !shifts;
   byId('owner-calendar-panel').hidden = !bookings;
   byId('owner-assignments-panel').hidden = !assignments;
   byId('owner-financial-panel').hidden = !financial;
+  byId('owner-discounts-panel').hidden = !discounts;
+  byId('owner-vouchers-panel').hidden = !vouchers;
+}
+
+function localDateTimeValue(value) {
+  if (!value) return '';
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return '';
+  const offset = date.getTimezoneOffset();
+  return new Date(date.getTime() - offset * 60000).toISOString().slice(0, 16);
+}
+
+function localDateTimeIso(value) {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+async function loadOwnerDiscounts() {
+  const root = byId('owner-discounts-list');
+  root.textContent = 'Načítám slevové akce…';
+  try {
+    const { codes } = await api('dispatch-staff/discount-codes');
+    root.replaceChildren();
+    if (!codes.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'Zatím nejsou vytvořené žádné slevové akce.';
+      root.append(empty);
+      return;
+    }
+    const table = document.createElement('table');
+    table.innerHTML = '<thead><tr><th>Název a kód</th><th>Sleva</th><th>Platnost</th><th>Limity</th><th>Stav a použití</th><th>Akce</th></tr></thead>';
+    const body = document.createElement('tbody');
+    for (const code of codes) {
+      const row = document.createElement('tr');
+      const name = String(code.metadata?.name ?? code.code);
+      const discount = code.kind === 'percent' ? `${code.valueCzk} %` : `${code.valueCzk} Kč`;
+      const validity = `${code.startsAt ? new Date(code.startsAt).toLocaleString('cs-CZ') : 'ihned'} – ${code.endsAt ? new Date(code.endsAt).toLocaleString('cs-CZ') : 'bez konce'}`;
+      const limits = `Celkem: ${code.totalLimit ?? 'neomezeno'} · / zákazník: ${code.perCustomerLimit ?? 'neomezeno'}`;
+      const state = `${code.active ? 'Aktivní' : 'Neaktivní'} · použití ${code.usageCount ?? 0}`;
+      const cells = [name + '\n' + code.code, discount, validity, limits, state];
+      for (const text of cells) {
+        const cell = document.createElement('td');
+        cell.style.whiteSpace = 'pre-line';
+        cell.textContent = text;
+        row.append(cell);
+      }
+      const actions = document.createElement('td');
+      const edit = document.createElement('button');
+      edit.type = 'button';
+      edit.className = 'secondary';
+      edit.textContent = 'Upravit';
+      edit.addEventListener('click', () => {
+        const form = byId('owner-discount-form');
+        form.elements.id.value = code.id;
+        form.elements.name.value = code.metadata?.name ?? '';
+        form.elements.code.value = code.code;
+        form.elements.kind.value = code.kind;
+        form.elements.valueCzk.value = code.valueCzk;
+        form.elements.startsAt.value = localDateTimeValue(code.startsAt);
+        form.elements.endsAt.value = localDateTimeValue(code.endsAt);
+        form.elements.totalLimit.value = code.totalLimit ?? '';
+        form.elements.perCustomerLimit.value = code.perCustomerLimit ?? '';
+        form.elements.active.checked = code.active;
+        form.elements.stackable.checked = code.stackable;
+        byId('owner-discount-cancel').hidden = false;
+        form.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      });
+      const toggle = document.createElement('button');
+      toggle.type = 'button';
+      toggle.textContent = code.active ? 'Deaktivovat' : 'Aktivovat';
+      toggle.addEventListener('click', () => withButton(toggle, async () => {
+        await api(`dispatch-staff/discount-codes/${encodeURIComponent(code.id)}/active`, 'PUT', { active: !code.active });
+        await loadOwnerDiscounts();
+        message('owner-discounts-status', 'Stav slevové akce byl uložen.');
+      }));
+      actions.append(edit, toggle);
+      row.append(actions);
+      body.append(row);
+    }
+    table.append(body);
+    root.append(table);
+    message('owner-discounts-status');
+  } catch (error) {
+    accountError('owner-discounts-status', error, accountVersion);
+  }
+}
+
+async function loadOwnerPromotionalVouchers() {
+  const root = byId('owner-vouchers-list');
+  root.textContent = 'Načítám poukazy…';
+  try {
+    const { vouchers } = await api('dispatch-staff/financial/vouchers');
+    const promotional = vouchers.filter((voucher) => voucher.metadata?.source === 'promotional');
+    root.replaceChildren();
+    if (!promotional.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'Zatím nejsou vytvořené žádné propagační poukazy.';
+      root.append(empty);
+      return;
+    }
+    const table = document.createElement('table');
+    table.innerHTML = '<thead><tr><th>Série</th><th>Kód</th><th>Hodnota</th><th>Vytvořeno</th><th>Platnost</th><th>Stav</th><th>Akce</th></tr></thead>';
+    const body = document.createElement('tbody');
+    for (const voucher of promotional) {
+      const row = document.createElement('tr');
+      for (const text of [
+        voucher.metadata?.series ?? '—',
+        voucher.code ?? '—',
+        `${voucher.valueCzk} Kč`,
+        voucher.createdAt ? new Date(voucher.createdAt).toLocaleString('cs-CZ') : '—',
+        voucher.expiresAt ? new Date(voucher.expiresAt).toLocaleString('cs-CZ') : '—',
+        voucher.state,
+      ]) {
+        const cell = document.createElement('td');
+        cell.textContent = text;
+        row.append(cell);
+      }
+      const actions = document.createElement('td');
+      const pdf = document.createElement('a');
+      pdf.textContent = 'PDF';
+      pdf.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/pdf`;
+      pdf.target = '_blank';
+      actions.append(pdf);
+      if (voucher.state === 'active') {
+        const deactivate = document.createElement('button');
+        deactivate.type = 'button';
+        deactivate.className = 'secondary';
+        deactivate.textContent = 'Deaktivovat';
+        deactivate.addEventListener('click', () => withButton(deactivate, async () => {
+          await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/deactivate`, 'POST', {});
+          await loadOwnerPromotionalVouchers();
+          message('owner-vouchers-status', 'Poukaz byl deaktivován.');
+        }));
+        actions.append(deactivate);
+      }
+      row.append(actions);
+      body.append(row);
+    }
+    table.append(body);
+    root.append(table);
+    const series = [...new Set(promotional.map((voucher) => voucher.metadata?.series).filter(Boolean))];
+    for (const name of series) {
+      const zip = document.createElement('a');
+      zip.className = 'secondary';
+      zip.textContent = `Stáhnout sérii ZIP: ${name}`;
+      zip.href = `/api/dispatch-staff/financial/vouchers/series/${encodeURIComponent(name)}/zip`;
+      zip.style.marginRight = '8px';
+      root.append(zip);
+    }
+    message('owner-vouchers-status');
+  } catch (error) {
+    accountError('owner-vouchers-status', error, accountVersion);
+  }
 }
 
 async function loadOwnerFinancialSummary() {
@@ -2079,6 +2237,75 @@ byId('owner-assignments-tab').addEventListener('click', () => {
 byId('owner-financial-tab').addEventListener('click', () => {
   setOwnerWorkspace('financial');
   void Promise.all([loadOwnerFinancialSummary(), loadOwnerFinancialDetail()]);
+});
+byId('owner-discounts-tab').addEventListener('click', () => {
+  setOwnerWorkspace('discounts');
+  void loadOwnerDiscounts();
+});
+byId('owner-vouchers-tab').addEventListener('click', () => {
+  setOwnerWorkspace('vouchers');
+  void loadOwnerPromotionalVouchers();
+});
+byId('refresh-owner-discounts').addEventListener('click', () => void loadOwnerDiscounts());
+byId('refresh-owner-vouchers').addEventListener('click', () => void loadOwnerPromotionalVouchers());
+byId('owner-discount-cancel').addEventListener('click', () => {
+  const form = byId('owner-discount-form');
+  form.reset();
+  form.elements.active.checked = true;
+  byId('owner-discount-cancel').hidden = true;
+});
+byId('owner-discount-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const id = String(data.get('id') ?? '');
+  const body = {
+    code: String(data.get('code') ?? '').trim(),
+    kind: String(data.get('kind') ?? 'percent'),
+    valueCzk: Number(data.get('valueCzk')),
+    startsAt: localDateTimeIso(data.get('startsAt')),
+    endsAt: localDateTimeIso(data.get('endsAt')),
+    totalLimit: data.get('totalLimit') ? Number(data.get('totalLimit')) : null,
+    perCustomerLimit: data.get('perCustomerLimit') ? Number(data.get('perCustomerLimit')) : null,
+    active: form.elements.active.checked,
+    stackable: form.elements.stackable.checked,
+    metadata: { name: String(data.get('name') ?? '').trim() },
+  };
+  void withButton(form.querySelector('[type="submit"]'), async () => {
+    try {
+      if (id) await api(`dispatch-staff/discount-codes/${encodeURIComponent(id)}`, 'PUT', body);
+      else await api('dispatch-staff/discount-codes', 'POST', body);
+      form.reset();
+      form.elements.active.checked = true;
+      byId('owner-discount-cancel').hidden = true;
+      await loadOwnerDiscounts();
+      message('owner-discounts-status', 'Slevová akce byla uložena.');
+    } catch (error) {
+      accountError('owner-discounts-status', error, accountVersion);
+    }
+  });
+});
+byId('owner-promo-vouchers-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const data = new FormData(form);
+  const expiresAt = localDateTimeIso(data.get('expiresAt'));
+  const body = {
+    valueCzk: Number(data.get('valueCzk')),
+    count: Number(data.get('count')),
+    expiresAt,
+    series: String(data.get('series') ?? '').trim(),
+  };
+  void withButton(form.querySelector('[type="submit"]'), async () => {
+    try {
+      const result = await api('dispatch-staff/financial/vouchers/promotional', 'POST', body);
+      form.reset();
+      await loadOwnerPromotionalVouchers();
+      message('owner-vouchers-status', `Vytvořeno ${result.vouchers.length} poukazů ze série „${result.series}“.`);
+    } catch (error) {
+      accountError('owner-vouchers-status', error, accountVersion);
+    }
+  });
 });
 byId('refresh-owner-financial').addEventListener('click', () => withButton(byId('refresh-owner-financial'), async () => {
   await Promise.all([loadOwnerFinancialSummary(), loadOwnerFinancialDetail()]);

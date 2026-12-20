@@ -27,6 +27,37 @@
         <a href="#ridici">Řidiči</a>
         <a href="#majitel">Majitel</a>
       </nav>
+      <section id="owner-discounts-panel" class="owner-workspace-card" aria-labelledby="owner-discounts-title" hidden>
+        <div class="account"><h2 id="owner-discounts-title">Slevové akce a kupóny</h2><button type="button" class="secondary" id="refresh-owner-discounts">Obnovit</button></div>
+        <form id="owner-discount-form" class="day-availability">
+          <input type="hidden" name="id">
+          <label>Název akce <input name="name" maxlength="80" required></label>
+          <label>Vlastní kód <input name="code" maxlength="40" pattern="[A-Za-z0-9_.-]+" required></label>
+          <label>Typ <select name="kind"><option value="percent">Procentní sleva</option><option value="fixed">Pevná částka Kč</option></select></label>
+          <label>Výše slevy <input name="valueCzk" type="number" min="1" max="50000" required></label>
+          <label>Začátek <input name="startsAt" type="datetime-local"></label>
+          <label>Konec <input name="endsAt" type="datetime-local"></label>
+          <label>Celkový limit <input name="totalLimit" type="number" min="1"></label>
+          <label>Limit na zákazníka <input name="perCustomerLimit" type="number" min="1"></label>
+          <label><input name="active" type="checkbox" checked> Aktivní akce</label>
+          <label><input name="stackable" type="checkbox"> Lze kombinovat s jinou slevou</label>
+          <div class="actions"><button type="submit">Uložit akci</button><button type="button" class="secondary" id="owner-discount-cancel" hidden>Zrušit úpravu</button></div>
+        </form>
+        <p class="message" id="owner-discounts-status" role="status"></p>
+        <div id="owner-discounts-list" class="financial-detail-table"></div>
+      </section>
+      <section id="owner-vouchers-panel" class="owner-workspace-card" aria-labelledby="owner-vouchers-title" hidden>
+        <div class="account"><h2 id="owner-vouchers-title">Dárkové poukazy</h2><button type="button" class="secondary" id="refresh-owner-vouchers">Obnovit</button></div>
+        <form id="owner-promo-vouchers-form" class="day-availability">
+          <label>Hodnota jednoho poukazu Kč <input name="valueCzk" type="number" min="100" max="50000" required></label>
+          <label>Počet kusů <input name="count" type="number" min="1" max="500" required></label>
+          <label>Platnost do <input name="expiresAt" type="datetime-local" required></label>
+          <label>Název série <input name="series" maxlength="80" required></label>
+          <button type="submit">Vygenerovat poukazy</button>
+        </form>
+        <p class="message" id="owner-vouchers-status" role="status"></p>
+        <div id="owner-vouchers-list" class="financial-detail-table"></div>
+      </section>
     </div>
   </header>
   <main class="wrap">
@@ -201,6 +232,8 @@
           <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
           <button type="button" id="owner-assignments-tab" aria-controls="owner-assignments-panel" aria-pressed="false"><strong>Přidělení aut</strong><small>Všichni zaměstnanci a auta najednou</small></button>
           <button type="button" id="owner-financial-tab" aria-controls="owner-financial-panel" aria-pressed="false"><strong>Finanční přehled</strong><small>Tržby jízd, peněženky, poukazy a slevy</small></button>
+          <button type="button" id="owner-discounts-tab" aria-controls="owner-discounts-panel" aria-pressed="false"><strong>Slevové akce a kupóny</strong><small>Vytváření a správu marketingových slev</small></button>
+          <button type="button" id="owner-vouchers-tab" aria-controls="owner-vouchers-panel" aria-pressed="false"><strong>Dárkové poukazy</strong><small>Ruční generování sérií poukazů</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
