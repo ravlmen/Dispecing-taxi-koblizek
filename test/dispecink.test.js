@@ -703,6 +703,11 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(staff.matches('GET', '/api/maps/tiles/../test'), false);
   assert.equal(staff.matches('GET', '/api/dispatch-staff/financial/settings'), true);
   assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/settings'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/payments/123456789012345/reconcile'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/payments/not-an-order/reconcile'), false);
+  assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/email'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/resend'), true);
+  assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/unknown'), false);
   assert.equal(staff.matches('GET', '/api/dispatch-staff/sms-recipients'), false);
   assert.deepEqual(await (await staff.request('GET', '/api/dispatch-staff/sms-recipients')).json(), {
     drivers: [{ username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] }],
@@ -743,6 +748,11 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(financial.status, 200);
   assert.deepEqual(await financial.json(), financialSummary);
   assert.equal(financialRequests, 1);
+  const paymentCheckPath = '/api/dispatch-staff/financial/payments/123456789012345/reconcile';
+  assert.equal((await request(paymentCheckPath, { method: 'POST', body: {} })).status, 401);
+  const paymentCheck = await request(paymentCheckPath, { method: 'POST', cookie: owner, body: {} });
+  assert.equal(paymentCheck.status, 202);
+  assert.equal(financialDetailRequests.at(-1).url, paymentCheckPath);
   const ownerVoucherSettings = await request('/api/dispatch-staff/financial/settings', { cookie: owner });
   assert.equal(ownerVoucherSettings.status, 200);
   assert.deepEqual(await ownerVoucherSettings.json(), { voucherPresetAmountsCzk: [300, 500, 1000, 2000] });
@@ -759,9 +769,10 @@ test('shared staff management is owner-only and calendar login uses the existing
     method: 'POST', cookie: owner, body: { phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba' },
   });
   assert.equal(refundRequest.status, 202);
-  assert.equal(financialDetailRequests.length, 2);
-  assert.equal(financialDetailRequests[0].url, '/api/dispatch-staff/financial/wallets?from=2025-01-01&customer=777');
-  assert.deepEqual(financialDetailRequests[1].body, {
+  assert.equal(financialDetailRequests.length, 3);
+  assert.equal(financialDetailRequests[0].url, paymentCheckPath);
+  assert.equal(financialDetailRequests[1].url, '/api/dispatch-staff/financial/wallets?from=2025-01-01&customer=777');
+  assert.deepEqual(financialDetailRequests[2].body, {
     phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba',
   });
   assert.equal((await request('/sprava-tymu')).status, 401);
@@ -787,11 +798,12 @@ test('shared staff management is owner-only and calendar login uses the existing
     method: 'PUT', cookie: driver, body: { voucherPresetAmountsCzk: [300] },
   })).status, 403);
   assert.equal((await request('/api/dispatch-staff/financial/payments', { cookie: driver })).status, 403);
+  assert.equal((await request(paymentCheckPath, { method: 'POST', cookie: driver, body: {} })).status, 403);
   assert.equal((await request('/api/dispatch-staff/financial/ride-refunds', {
     method: 'POST', cookie: driver, body: { rideId: 'ride-1', amountCzk: 100, externalReference: 'ref' },
   })).status, 403);
   assert.equal(financialRequests, 1);
-  assert.equal(financialDetailRequests.length, 2);
+  assert.equal(financialDetailRequests.length, 3);
   const mapPath = '/api/driver/service-areas';
   assert.equal((await request(mapPath)).status, 401);
   assert.equal((await request(mapPath, { cookie: driver })).status, 403);

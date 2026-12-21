@@ -42,6 +42,11 @@ const discountOrVoucherRoute = (method, path) =>
   || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:receipt\/)?pdf$/.test(path))
   || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/vouchers\/series\/[^/]+\/zip$/.test(path))
   || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/topups\/[^/]+\/receipt\/pdf$/.test(path));
+const financialPaymentRoute = (method, path) =>
+  method === 'POST' && /^\/api\/dispatch-staff\/financial\/payments\/\d{1,15}\/reconcile$/.test(path);
+const financialVoucherDeliveryRoute = (method, path) =>
+  (method === 'PUT' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/email$/.test(path))
+  || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/resend$/.test(path));
 
 export function createStaffClient(base, key) {
   const url = new URL(base);
@@ -52,6 +57,8 @@ export function createStaffClient(base, key) {
   }
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`)
     || discountOrVoucherRoute(method, path)
+    || financialPaymentRoute(method, path)
+    || financialVoucherDeliveryRoute(method, path)
     || financialRoutes.has(`${method} ${path}`)
     || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));
   const request = (method, path, body, query) => {

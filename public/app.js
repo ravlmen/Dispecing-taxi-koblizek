@@ -2001,7 +2001,7 @@ function financialCell(value, key) {
   return String(value);
 }
 
-function appendFinancialTable(root, title, rows, columns) {
+function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
   if (title) {
     const heading = document.createElement('h3');
     heading.textContent = title;
@@ -2009,7 +2009,7 @@ function appendFinancialTable(root, title, rows, columns) {
   }
   if (!rows.length) {
     const empty = document.createElement('p');
-    empty.textContent = 'Pro zvolené filtry nebyly nalezeny žádné záznamy.';
+    empty.textContent = emptyMessage || 'Pro zvolené filtry nebyly nalezeny žádné záznamy.';
     root.append(empty);
     return;
   }
@@ -2040,6 +2040,30 @@ function appendFinancialTable(root, title, rows, columns) {
         } else {
           cell.textContent = '—';
         }
+      } else if (key === 'paymentCheck') {
+        if (row.orderNumber && row.status === 'pending'
+          && ['wallet_topup', 'voucher_purchase'].includes(row.recordType)) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'secondary';
+          button.textContent = 'Ověřit GP';
+          button.addEventListener('click', () => void withButton(button, async () => {
+            const result = await api(
+              `dispatch-staff/financial/payments/${encodeURIComponent(row.orderNumber)}/reconcile`,
+              'POST',
+              {},
+            );
+            await loadOwnerFinancialDetail();
+            const state = result.state === 'paid' ? 'zaplaceno a zaúčtováno'
+              : result.state === 'failed' ? 'nezaplaceno'
+                : result.state === 'pending' ? 'stále čeká na potvrzení' : result.state;
+            const providerStatus = result.providerStatus ? ` (${result.providerStatus})` : '';
+            message('owner-financial-status', `GP webpay: ${state}${providerStatus}.`);
+          }));
+          cell.append(button);
+        } else {
+          cell.textContent = '—';
+        }
       } else if (key === 'documents') {
         if (value) {
           const voucherLink = document.createElement('a');
@@ -2054,7 +2078,48 @@ function appendFinancialTable(root, title, rows, columns) {
         } else {
           cell.textContent = '—';
         }
+      } else if (key === 'voucherDeliveryActions') {
+        if (row.recordType !== 'redemption' && row.paymentStatus === 'paid' && row.paymentId) {
+          const changeEmail = document.createElement('button');
+          changeEmail.type = 'button';
+          changeEmail.className = 'secondary';
+          changeEmail.textContent = 'Opravit e-mail';
+          changeEmail.addEventListener('click', () => void withButton(changeEmail, async () => {
+            const email = window.prompt('E-mail kupujícího (aktuálně: ' + (row.purchaserEmail || 'neuveden') + '):', row.purchaserEmail || '');
+            if (email === null || !email.trim()) return;
+            const verificationNote = window.prompt('Zapište, jak jste ověřili totožnost kupujícího a jeho žádost o změnu e-mailu (min. 10 znaků):');
+            if (verificationNote === null || !verificationNote.trim()) return;
+            await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/email`, 'PUT', {
+              email: email.trim(),
+              verificationNote: verificationNote.trim(),
+            });
+            await loadOwnerFinancialDetail();
+            message('owner-financial-status', 'E-mail kupujícího byl změněn a zaznamenán do historie.');
+            if (row.state === 'active' && window.confirm('Odeslat nyní původní PDF poukazu a potvrzení na novou adresu?')) {
+              await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/resend`, 'POST', {});
+              await loadOwnerFinancialDetail();
+              message('owner-financial-status', 'Poukaz a potvrzení byly předány e-mailové službě k odeslání.');
+            }
+          }));
+          cell.append(changeEmail);
+          if (row.state === 'active') {
+            const resend = document.createElement('button');
+            resend.type = 'button';
+            resend.className = 'secondary';
+            resend.textContent = 'Znovu odeslat';
+            resend.style.marginLeft = '6px';
+            resend.addEventListener('click', () => void withButton(resend, async () => {
+              await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/resend`, 'POST', {});
+              await loadOwnerFinancialDetail();
+              message('owner-financial-status', 'Poukaz a potvrzení byly předány e-mailové službě k odeslání.');
+            }));
+            cell.append(resend);
+          }
+        } else {
+          cell.textContent = '—';
+        }
       } else {
+        if (key === 'deliverySummary') cell.style.whiteSpace = 'pre-wrap';
         cell.textContent = financialCell(value, key);
       }
       tableRow.append(cell);
@@ -2095,6 +2160,18 @@ async function loadOwnerFinancialDetail() {
           : voucher.paymentId ? 'Zakoupený'
           : voucher.state === 'pending' ? 'Nákup – čeká na platbu' : 'Neznámý',
         documents: voucher.metadata?.source !== 'promotional' && voucher.paymentStatus === 'paid',
+        deliverySummary: [
+          `E-mail: ${voucher.purchaserEmail || 'neuveden'}`,
+          `Odeslání: ${voucher.deliveryStatus || 'neznámý'}; pokusů: ${voucher.deliveryAttempts ?? 0}`,
+          `Potvrzení služby: ${voucher.providerDeliveryStatus || 'zatím není k dispozici'}`,
+          ...(voucher.deliveryHistory || []).map((event) => {
+            const date = event.createdAt ? new Date(event.createdAt).toLocaleString('cs-CZ') : 'bez data';
+            const recipient = event.recipientEmail ? ` → ${event.recipientEmail}` : '';
+            const note = event.note ? `; poznámka: ${event.note}` : '';
+            const error = event.error ? `; detail: ${event.error}` : '';
+            return `${date}: ${event.eventType}${recipient}${note}${error}`;
+          }),
+        ].join('\n'),
       }));
       const redemptions = vouchers.flatMap((voucher) => voucher.redemptions.map((redemption) => ({
         ...redemption, recordType: 'redemption', voucherCode: voucher.code,
@@ -2106,7 +2183,9 @@ async function loadOwnerFinancialDetail() {
       appendFinancialTable(root, 'Poukazy a uplatnění', vouchers, [
         ['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
         ['valueCzk', 'Hodnota'], ['remainingCzk', 'Zbývá'], ['state', 'Stav'],
-        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['redemptions', 'Počet uplatnění'], ['documents', 'Doklad'],
+        ['paymentStatus', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'], ['recipientName', 'Příjemce'],
+        ['deliverySummary', 'Doručení a historie'], ['redemptions', 'Počet uplatnění'],
+        ['documents', 'Doklad'], ['voucherDeliveryActions', 'Akce doručení'],
       ]);
       appendFinancialTable(root, 'Historie uplatnění', redemptions, [
         ['redeemedAt', 'Datum uplatnění'], ['voucherCode', 'Kód poukazu'],
@@ -2118,9 +2197,12 @@ async function loadOwnerFinancialDetail() {
       }))];
       appendFinancialTable(root, 'Platby a refundace', data.payments, [
         ['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
+        ['orderNumber', 'Číslo platby'],
         ['recordType', 'Typ záznamu'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka'],
         ['receivedCzk', 'Přijato'], ['refundedCzk', 'Vráceno'], ['status', 'Stav'],
-        ['refundStatus', 'Stav refundace'], ['refundReference', 'Reference'], ['topupReceipt', 'Potvrzení dobití'],
+        ['providerStatus', 'Stav GP'], ['failureCode', 'Kód chyby'],
+        ['refundStatus', 'Stav refundace'], ['refundReference', 'Reference'],
+        ['topupReceipt', 'Potvrzení dobití'], ['paymentCheck', 'Ověření stavu'],
       ]);
       appendFinancialTable(root, 'Nesrovnalosti', data.discrepancies, [
         ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['code', 'Typ'],
@@ -2132,7 +2214,7 @@ async function loadOwnerFinancialDetail() {
         ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
         ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka'],
         ['state', 'Stav'], ['type', 'Typ'], ['reason', 'Důvod'], ['externalReference', 'Reference'],
-      ]);
+      ], 'Zatím nejsou žádné zaúčtované pohyby. Čekající platby najdete v záložce Platby a do historie peněženek se připíšou až po ověření.');
     }
     message('owner-financial-status');
   } catch (error) {
@@ -2147,13 +2229,17 @@ function exportOwnerFinancialCsv() {
     : ownerFinancialView === 'vouchers'
       ? [['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
         ['valueCzk', 'Hodnota Kč'], ['remainingCzk', 'Zbývá Kč'], ['state', 'Stav'],
-        ['paymentStatus', 'Stav platby'], ['recipientName', 'Příjemce'], ['recordType', 'Typ záznamu'],
+        ['paymentStatus', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
+        ['deliveryStatus', 'Stav odeslání'], ['providerDeliveryStatus', 'Potvrzení doručení'],
+        ['deliveryAttempts', 'Počet pokusů'], ['deliveryError', 'Chyba odeslání'],
+        ['recipientName', 'Příjemce'], ['recordType', 'Typ záznamu'],
         ['redeemedAt', 'Uplatněno'], ['voucherCode', 'Kód poukazu'], ['customerName', 'Zákazník'],
         ['customerPhone', 'Telefon'], ['amountCzk', 'Částka Kč']]
       : ownerFinancialView === 'payments'
         ? [['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
-          ['recordType', 'Typ'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka Kč'],
+          ['orderNumber', 'Číslo platby'], ['recordType', 'Typ'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka Kč'],
           ['receivedCzk', 'Přijato Kč'], ['refundedCzk', 'Vráceno Kč'], ['status', 'Stav'],
+          ['providerStatus', 'Stav GP'], ['failureCode', 'Kód chyby'],
           ['description', 'Popis nesrovnalosti']]
         : [['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
           ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka Kč'],
