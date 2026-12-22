@@ -2066,20 +2066,25 @@ function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
         }
       } else if (key === 'documents') {
         if (value) {
+          const preview = document.createElement('a');
+          preview.textContent = 'Zobrazit PDF';
+          preview.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/pdf`;
+          preview.target = '_blank';
+          preview.rel = 'noopener';
           const voucherLink = document.createElement('a');
           voucherLink.textContent = 'Stáhnout poukaz';
-          voucherLink.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/pdf`;
+          voucherLink.href = preview.href;
           voucherLink.download = '';
           const link = document.createElement('a');
           link.textContent = 'Stáhnout doklad';
           link.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/receipt/pdf`;
           link.download = '';
-          cell.append(voucherLink, document.createTextNode(' · '), link);
+          cell.append(preview, document.createTextNode(' · '), voucherLink, document.createTextNode(' · '), link);
         } else {
           cell.textContent = '—';
         }
       } else if (key === 'voucherDeliveryActions') {
-        if (row.recordType !== 'redemption' && row.paymentStatus === 'paid' && row.paymentId) {
+        if (row.recordType !== 'redemption' && row.isVoucherPaid && row.paymentId) {
           const changeEmail = document.createElement('button');
           changeEmail.type = 'button';
           changeEmail.className = 'secondary';
@@ -2154,16 +2159,62 @@ async function loadOwnerFinancialDetail() {
         ['reservedCzk', 'Rezervováno'], ['availableCzk', 'Dostupné'], ['positive', 'Kladný zůstatek'],
       ]);
     } else if (ownerFinancialView === 'vouchers') {
+      const voucherStateLabel = (voucher) => {
+        if (voucher.state === 'expired') return 'Expirovaný';
+        if (voucher.state === 'pending') return 'Čeká na platbu';
+        if (voucher.state === 'active' && voucher.remainingCzk < voucher.valueCzk) return 'Částečně využitý';
+        if (voucher.state === 'active') return 'Aktivní';
+        if (voucher.state === 'redeemed') return 'Vyčerpaný';
+        if (voucher.state === 'cancelled') return 'Zrušený';
+        if (voucher.state === 'refunded') return 'Vrácený';
+        return voucher.state || '—';
+      };
+      const isVoucherPaid = (voucher) => voucher.paymentStatus === 'paid'
+        || (!voucher.paymentStatus && Boolean(voucher.paymentId) && voucher.state === 'active');
+      const paymentStatusLabel = (voucher) => {
+        if (voucher.metadata?.source === 'promotional') return 'Propagační';
+        if (isVoucherPaid(voucher)) return 'Zaplaceno';
+        if (voucher.paymentStatus === 'pending' || voucher.state === 'pending') return 'Čeká';
+        if (voucher.paymentStatus === 'cancelled' || voucher.state === 'cancelled') return 'Zrušeno';
+        if (voucher.paymentStatus === 'refunded' || voucher.state === 'refunded') return 'Vráceno';
+        if (voucher.paymentStatus === 'failed') return 'Nezaplaceno';
+        return '—';
+      };
+      const deliveryStatusLabels = {
+        not_started: 'Neodesláno',
+        pending: 'Čeká na odeslání',
+        sending: 'Odesílá se',
+        sent: 'Předáno e-mailové službě',
+        failed: 'Chyba odeslání',
+      };
+      const providerStatusLabels = {
+        delivered: 'Doručeno',
+        opened: 'Otevřeno',
+        hard_bounce: 'Nedoručeno',
+        soft_bounce: 'Dočasně nedoručeno',
+        blocked: 'Blokováno',
+        spam: 'Označeno jako spam',
+        deferred: 'Dočasně odloženo',
+        invalid: 'Neplatná adresa',
+      };
       const vouchers = data.vouchers.map((voucher) => ({
         ...voucher,
+        isVoucherPaid: isVoucherPaid(voucher),
         sourceLabel: voucher.metadata?.source === 'promotional' ? 'Propagační'
           : voucher.paymentId ? 'Zakoupený'
           : voucher.state === 'pending' ? 'Nákup – čeká na platbu' : 'Neznámý',
-        documents: voucher.metadata?.source !== 'promotional' && voucher.paymentStatus === 'paid',
+        voucherStateLabel: voucherStateLabel(voucher),
+        paymentStatusLabel: paymentStatusLabel(voucher),
+        deliveryStatusLabel: deliveryStatusLabels[voucher.deliveryStatus] ?? voucher.deliveryStatus ?? '—',
+        providerDeliveryStatusLabel: providerStatusLabels[voucher.providerDeliveryStatus]
+          ?? voucher.providerDeliveryStatus ?? '—',
+        recipientEmail: voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? null,
+        documents: voucher.metadata?.source !== 'promotional' && isVoucherPaid(voucher),
         deliverySummary: [
-          `E-mail: ${voucher.purchaserEmail || 'neuveden'}`,
-          `Odeslání: ${voucher.deliveryStatus || 'neznámý'}; pokusů: ${voucher.deliveryAttempts ?? 0}`,
-          `Potvrzení služby: ${voucher.providerDeliveryStatus || 'zatím není k dispozici'}`,
+          `E-mail kupujícího: ${voucher.purchaserEmail || 'neuveden'}`,
+          `E-mail příjemce: ${voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? 'neuveden'}`,
+          `Odeslání: ${deliveryStatusLabels[voucher.deliveryStatus] ?? voucher.deliveryStatus ?? 'neznámý'}; pokusů: ${voucher.deliveryAttempts ?? 0}`,
+          `Potvrzení služby: ${providerStatusLabels[voucher.providerDeliveryStatus] ?? voucher.providerDeliveryStatus ?? 'zatím není k dispozici'}`,
           ...(voucher.deliveryHistory || []).map((event) => {
             const date = event.createdAt ? new Date(event.createdAt).toLocaleString('cs-CZ') : 'bez data';
             const recipient = event.recipientEmail ? ` → ${event.recipientEmail}` : '';
@@ -2182,9 +2233,12 @@ async function loadOwnerFinancialDetail() {
       ];
       appendFinancialTable(root, 'Poukazy a uplatnění', vouchers, [
         ['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
-        ['valueCzk', 'Hodnota'], ['remainingCzk', 'Zbývá'], ['state', 'Stav'],
-        ['paymentStatus', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'], ['recipientName', 'Příjemce'],
-        ['deliverySummary', 'Doručení a historie'], ['redemptions', 'Počet uplatnění'],
+        ['bonusCzk', 'Bonus'], ['valueCzk', 'Původní hodnota'], ['remainingCzk', 'Zbývající kredit'],
+        ['expiresAt', 'Platnost do'], ['voucherStateLabel', 'Stav poukazu'],
+        ['paymentStatusLabel', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
+        ['recipientEmail', 'E-mail příjemce (pokud zadán)'], ['recipientName', 'Obdarovaný'], ['recipientMessage', 'Věnování'],
+        ['deliveryStatusLabel', 'Stav odeslání'], ['providerDeliveryStatusLabel', 'Doručení'],
+        ['deliverySummary', 'Historie e-mailů'], ['redemptions', 'Počet uplatnění'],
         ['documents', 'Doklad'], ['voucherDeliveryActions', 'Akce doručení'],
       ]);
       appendFinancialTable(root, 'Historie uplatnění', redemptions, [
@@ -2228,11 +2282,13 @@ function exportOwnerFinancialCsv() {
       ['reservedCzk', 'Rezervováno Kč'], ['availableCzk', 'Dostupné Kč'], ['positive', 'Kladný zůstatek']]
     : ownerFinancialView === 'vouchers'
       ? [['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
-        ['valueCzk', 'Hodnota Kč'], ['remainingCzk', 'Zbývá Kč'], ['state', 'Stav'],
-        ['paymentStatus', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
-        ['deliveryStatus', 'Stav odeslání'], ['providerDeliveryStatus', 'Potvrzení doručení'],
+        ['bonusCzk', 'Bonus Kč'], ['valueCzk', 'Původní hodnota Kč'], ['remainingCzk', 'Zbývající kredit Kč'],
+        ['expiresAt', 'Platnost do'], ['voucherStateLabel', 'Stav poukazu'],
+        ['paymentStatusLabel', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
+        ['recipientEmail', 'E-mail příjemce (pokud zadán)'], ['recipientName', 'Obdarovaný'], ['recipientMessage', 'Věnování'],
+        ['deliveryStatusLabel', 'Stav odeslání'], ['providerDeliveryStatusLabel', 'Potvrzení doručení'],
         ['deliveryAttempts', 'Počet pokusů'], ['deliveryError', 'Chyba odeslání'],
-        ['recipientName', 'Příjemce'], ['recordType', 'Typ záznamu'],
+        ['recordType', 'Typ záznamu'],
         ['redeemedAt', 'Uplatněno'], ['voucherCode', 'Kód poukazu'], ['customerName', 'Zákazník'],
         ['customerPhone', 'Telefon'], ['amountCzk', 'Částka Kč']]
       : ownerFinancialView === 'payments'
