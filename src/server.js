@@ -16,6 +16,8 @@ const isAutomatedTest = process.env.NODE_ENV === 'test' || Boolean(process.env.N
 const assets = new Map([
   ['/', ['index.html', 'text/html']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/wallets.js', ['wallets.js', 'text/javascript']],
+  ['/finance-vouchers.js', ['finance-vouchers.js', 'text/javascript']],
   ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
   ['/address-autocomplete.js', ['address-autocomplete.js', 'text/javascript']],
@@ -520,7 +522,7 @@ export function createApp(filename, accounts, publicUrl = null, {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'no-referrer');
-    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    res.setHeader('Content-Security-Policy', "default-src 'self'; frame-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     try {
       const [path, query] = req.url.split('?', 2);
       if (path === '/sprava-tymu') {

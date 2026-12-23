@@ -232,11 +232,18 @@
           <div class="account"><h2 id="owner-vouchers-title">Dárkové poukazy</h2><button type="button" class="secondary" id="refresh-owner-vouchers">Obnovit</button></div>
           <form id="owner-promo-vouchers-form" class="day-availability">
             <label>Hodnota jednoho poukazu Kč <input name="valueCzk" type="number" min="1" max="50000" required></label>
-            <label>Počet kusů (maximálně 500 v jedné sérii) <input name="count" type="number" min="1" max="500" required></label>
+            <label>Počet kusů (maximálně 500 v jedné sérii) <input name="count" type="number" min="1" max="500" value="1" required></label>
             <label>Platnost do <input name="expiresAt" type="datetime-local" required></label>
             <label>Název série <input name="series" maxlength="80" required></label>
+            <label>Účel vydání <input name="purpose" maxlength="200" required></label>
+            <label>Jméno obdarovaného (volitelné) <input name="recipientName" maxlength="80"></label>
+            <label>Věnování (volitelné) <textarea name="recipientMessage" maxlength="500"></textarea></label>
             <button type="submit">Vygenerovat poukazy</button>
           </form>
+          <p id="owner-voucher-preview-status" role="status">Pro náhled zadejte hodnotu a platnost poukazu.</p>
+          <a id="owner-voucher-preview-link" target="_blank" rel="noopener" hidden>Otevřít náhled PDF v nové kartě</a>
+          <iframe id="owner-voucher-preview" class="owner-voucher-preview" title="Náhled poukazu – neplatný ukázkový kód" hidden></iframe>
+          <div id="owner-created-vouchers"></div>
           <p class="message" id="owner-vouchers-status" role="status"></p>
           <div id="owner-vouchers-list" class="financial-detail-table"></div>
         </section>
@@ -262,7 +269,19 @@
           <form id="owner-financial-filters" class="day-availability financial-filters">
             <label>Od <input type="date" name="from"></label>
             <label>Do <input type="date" name="to"></label>
-            <label>Zákazník <input name="customer" maxlength="80" autocomplete="off"></label>
+            <label>Uplatněno od <input type="date" name="redeemedFrom"></label>
+            <label>Uplatněno do <input type="date" name="redeemedTo"></label>
+            <label>Zákazník nebo celý kód poukazu <input name="customer" maxlength="80" autocomplete="off"></label>
+            <label id="owner-wallet-status-filter-label" hidden>Stav peněženky
+              <select name="walletStatus">
+                <option value="">Všechny stavy</option>
+                <option value="active">Aktivní</option>
+                <option value="expiring">Brzy expiruje</option>
+                <option value="expired">Expirovaná</option>
+                <option value="review_required">Vyžaduje kontrolu po vratce</option>
+                <option value="no_topup">Bez dobití</option>
+              </select>
+            </label>
             <label>Typ
               <select name="type">
                 <option value="">Všechny typy</option>
@@ -272,6 +291,8 @@
                 <option value="combined">Kombinovaná platba</option>
                 <option value="wallet_topup">Dobití peněženky</option>
                 <option value="voucher_purchase">Nákup poukazu</option>
+                <option value="voucher_paid">Placený poukaz</option>
+                <option value="voucher_free">Bezplatný poukaz</option>
                 <option value="ride">Jízda</option>
                 <option value="refund">Refundace</option>
                 <option value="payment_credit">Připsání platby</option>
@@ -304,6 +325,7 @@
             <button type="submit">Použít filtry</button>
             <button type="button" class="secondary" id="owner-financial-export">Export CSV</button>
           </form>
+          <p>U poukazů se období vztahuje k vystavení; datum uplatnění má samostatný filtr. Zůstatek podle poukazu zahrnuje rezervace. Neúplná historie je označena jako nedostupná. CSV každé záložky je samostatný výpis: potvrzená platba u poukazu je odkazem na stejnou platbu v Platbách, nesčítejte je dohromady. Uplatnění nejsou další příjem. Souhrnné čerpání poukazu nesčítejte s detaily uplatnění a rezervací.</p>
           <div id="owner-financial-detail" class="financial-detail-table" aria-live="polite"></div>
           <div class="financial-refund-tools">
             <h3>Předvolené hodnoty dárkových poukazů</h3>
@@ -316,7 +338,7 @@
           </div>
           <div class="financial-refund-tools">
             <h3>Evidence ručních refundací</h3>
-            <p>U GP webpay nejprve proveďte refundaci v platební bráně. Záznam v dispečinku pouze eviduje ručně provedený krok. Vrácení kreditu nejprve rezervuje částku; potvrzení vyžaduje referenci skutečného vrácení.</p>
+            <p>Nejprve zaevidujte žádost a rezervujte kredit. Poté proveďte vrácení v GP webpay a potvrďte jeho referenci. Nevyčerpaný bonus související s vraceným dobitím bude při potvrzení odečten; po dobu žádosti je bonusový kredit rezervován. Žádost rušte pouze tehdy, pokud peníze ještě nebyly vráceny.</p>
             <form id="owner-wallet-refund-form" class="day-availability">
               <label>Telefon zákazníka <input name="phone" type="tel" required maxlength="40"></label>
               <label>ID nebo číslo platby <input name="paymentId" required maxlength="80"></label>

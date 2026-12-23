@@ -316,6 +316,20 @@ test('public dispatcher assets expose area names but not precise base addresses'
   assert.match(script, /Třebechovice pod Orebem/);
   assert.match(script, /Pohoří u Dobrušky/);
   assert.doesNotMatch(script, /Masarykovo náměstí 7|Pohoří 235/);
+  const wallets = await request('/wallets.js');
+  assert.equal(wallets.status, 200);
+  assert.match(wallets.headers.get('content-type'), /text\/javascript/);
+});
+
+test('owner workspace retains the previous terms PDF without inventing publication dates', async (t) => {
+  const { request } = await listen(t);
+  const html = await (await request('/')).text();
+  assert.match(html, /Archiv obchodních podmínek/);
+  assert.match(html, /Začátek i konec zveřejnění: nezjištěno/);
+  const pdf = await request('/vop-predchozi.pdf');
+  assert.equal(pdf.status, 200);
+  assert.match(pdf.headers.get('content-type'), /application\/pdf/);
+  assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
 });
 
 test('owner workspace retains the previous terms PDF without inventing publication dates', async (t) => {
@@ -650,6 +664,12 @@ test('shared staff management is owner-only and calendar login uses the existing
       res.setHeader('Content-Disposition', 'inline; filename="darek-test.pdf"');
       return res.end('%PDF-test');
     }
+    if (req.url === '/api/dispatch-staff/financial/vouchers/promotional/preview/pdf') {
+      assert.equal(req.method, 'POST');
+      assert.deepEqual(JSON.parse((await Array.fromAsync(req)).join('')), { valueCzk: 500 });
+      res.setHeader('Content-Type', 'application/pdf');
+      return res.end('%PDF-preview');
+    }
     if (req.url === '/api/dispatch-staff/financial/vouchers/test/receipt/pdf') {
       res.setHeader('Content-Type', 'application/pdf');
       res.setHeader('Content-Disposition', 'attachment; filename="potvrzeni-test.pdf"');
@@ -670,11 +690,22 @@ test('shared staff management is owner-only and calendar login uses the existing
       return res.end(JSON.stringify({ error: 'Poukaz nebyl nalezen.' }));
     }
     if (req.url.startsWith('/api/dispatch-staff/financial/')) {
-      const body = req.method === 'POST' ? JSON.parse((await Array.fromAsync(req)).join('')) : null;
+      const body = ['POST', 'PUT'].includes(req.method) ? JSON.parse((await Array.fromAsync(req)).join('')) : null;
       financialDetailRequests.push({ method: req.method, url: req.url, body });
       if (req.method === 'POST') res.statusCode = 202;
       if (req.url.startsWith('/api/dispatch-staff/financial/wallets')) {
-        return res.end(JSON.stringify({ wallets: [{ customerPhone: '+420777123456' }] }));
+        return res.end(JSON.stringify({ wallets: [{
+          customerName: 'Test zákazník',
+          customerPhone: '+420777123456',
+          customerEmail: 'test@example.cz',
+          paidCzk: 500,
+          bonusCzk: 50,
+          balanceCzk: 550,
+          lastTopupAt: '2025-01-01T10:00:00.000Z',
+          expiresAt: '2025-02-01T10:00:00.000Z',
+          walletStatus: 'expiring',
+          expiredPaidCzk: 0,
+        }] }));
       }
       if (req.url.startsWith('/api/dispatch-staff/financial/vouchers')) {
         return res.end(JSON.stringify({ vouchers: [{ code: 'TEST-CODE' }] }));
@@ -718,16 +749,32 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/payments/not-an-order/reconcile'), false);
   assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/email'), true);
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/resend'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/send'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/cancel'), true);
+  assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/delivery-recipient'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/delivery-recipient'), false);
+  assert.equal(staff.matches('GET', '/api/dispatch-staff/financial/vouchers/voucher-1/cancel'), false);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/cancel/extra'), false);
   assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/unknown'), false);
   assert.equal(staff.matches('GET', '/api/dispatch-staff/sms-recipients'), false);
   assert.deepEqual(await (await staff.request('GET', '/api/dispatch-staff/sms-recipients')).json(), {
     drivers: [{ username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] }],
   });
   const { request, login, schedule } = await listen(t, ':memory:', null, { staff });
+  const financeModule = await request('/finance-vouchers.js');
+  assert.equal(financeModule.status, 200);
+  assert.match(financeModule.headers.get('content-type'), /text\/javascript/);
+  assert.match(await financeModule.text(), /export function voucherExportRows/);
   assert.equal((await request('/api/financial-summary')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/settings')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/wallets')).status, 401);
   const owner = await login('owner');
+  const previewPath = '/api/dispatch-staff/financial/vouchers/promotional/preview/pdf';
+  assert.equal((await request(previewPath, { method: 'POST', body: { valueCzk: 500 } })).status, 401);
+  const preview = await request(previewPath, { method: 'POST', cookie: owner, body: { valueCzk: 500 } });
+  assert.equal(preview.status, 200);
+  assert.equal(preview.headers.get('content-type'), 'application/pdf');
+  assert.equal(await preview.text(), '%PDF-preview');
   const pdfPath = '/api/dispatch-staff/financial/vouchers/test/pdf';
   assert.equal((await request(pdfPath)).status, 401);
   const pdf = await request(pdfPath, { cookie: owner });
@@ -775,7 +822,18 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.deepEqual(voucherPresetAmountsCzk, [300, 500, 750]);
   const filteredWallets = await request('/api/dispatch-staff/financial/wallets?from=2025-01-01&customer=777', { cookie: owner });
   assert.equal(filteredWallets.status, 200);
-  assert.deepEqual(await filteredWallets.json(), { wallets: [{ customerPhone: '+420777123456' }] });
+  assert.deepEqual(await filteredWallets.json(), { wallets: [{
+    customerName: 'Test zákazník',
+    customerPhone: '+420777123456',
+    customerEmail: 'test@example.cz',
+    paidCzk: 500,
+    bonusCzk: 50,
+    balanceCzk: 550,
+    lastTopupAt: '2025-01-01T10:00:00.000Z',
+    expiresAt: '2025-02-01T10:00:00.000Z',
+    walletStatus: 'expiring',
+    expiredPaidCzk: 0,
+  }] });
   const refundRequest = await request('/api/dispatch-staff/financial/wallet-refunds', {
     method: 'POST', cookie: owner, body: { phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba' },
   });
@@ -786,6 +844,10 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.deepEqual(financialDetailRequests[2].body, {
     phone: '+420777123456', amountCzk: 150, paymentId: 'PAY-1', reason: 'Chybná platba',
   });
+  const walletTransactions = await request('/api/dispatch-staff/financial/transactions?customer=777', { cookie: owner });
+  assert.equal(walletTransactions.status, 200);
+  assert.deepEqual(await walletTransactions.json(), { transactions: [] });
+  assert.equal(financialDetailRequests[3].url, '/api/dispatch-staff/financial/transactions?customer=777');
   assert.equal((await request('/sprava-tymu')).status, 401);
   const staffPage = await request('/sprava-tymu', { cookie: owner });
   assert.equal(staffPage.status, 200);
@@ -814,7 +876,23 @@ test('shared staff management is owner-only and calendar login uses the existing
     method: 'POST', cookie: driver, body: { rideId: 'ride-1', amountCzk: 100, externalReference: 'ref' },
   })).status, 403);
   assert.equal(financialRequests, 1);
-  assert.equal(financialDetailRequests.length, 3);
+  assert.equal(financialDetailRequests.length, 4);
+  for (const [action, body] of [
+    ['send', { email: 'test@example.cz' }],
+    ['cancel', { reason: 'Omyl', confirmNoRefundIssued: true }],
+  ]) {
+    const path = `/api/dispatch-staff/financial/vouchers/voucher-1/${action}`;
+    assert.equal((await request(path, { method: 'POST', body })).status, 401);
+    assert.equal((await request(path, { method: 'POST', cookie: driver, body })).status, 403);
+    assert.equal((await request(path, { method: 'POST', cookie: owner, body })).status, 202);
+    assert.deepEqual(financialDetailRequests.at(-1), { method: 'POST', url: path, body });
+  }
+  const correctionPath = '/api/dispatch-staff/financial/vouchers/voucher-1/delivery-recipient';
+  const correctionBody = { email: 'new@example.cz', verificationNote: 'Ověřeno osobně' };
+  assert.equal((await request(correctionPath, { method: 'PUT', body: correctionBody })).status, 401);
+  assert.equal((await request(correctionPath, { method: 'PUT', cookie: driver, body: correctionBody })).status, 403);
+  assert.equal((await request(correctionPath, { method: 'PUT', cookie: owner, body: correctionBody })).status, 200);
+  assert.deepEqual(financialDetailRequests.at(-1), { method: 'PUT', url: correctionPath, body: correctionBody });
   const mapPath = '/api/driver/service-areas';
   assert.equal((await request(mapPath)).status, 401);
   assert.equal((await request(mapPath, { cookie: driver })).status, 403);

@@ -189,6 +189,9 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .financial-summary-card span { color: #40434a; font-size: .9rem; }
 .financial-summary-card strong { font-size: 1.15rem; font-variant-numeric: tabular-nums; }
 .financial-summary-updated { color: #55575c; font-size: .85rem; }
+.wallet-summary { margin-block: 1rem; }
+.wallet-alerts { display: grid; gap: .35rem; margin: 1rem 0; padding: .8rem 1rem .8rem 2.25rem; border: 1px solid #d59a38; border-radius: .65rem; background: #fff8e8; }
+.wallet-alerts li { font-weight: 650; }
 .financial-detail-nav { margin: 1rem 0; }
 .financial-filters { align-items: end; }
 .financial-detail-table { max-width: 100%; margin: 1rem 0; overflow-x: auto; }
@@ -412,3 +415,8 @@ th { background: #222328; color: #fff; font-size: .83rem; }
 tbody tr:nth-child(even) { background: var(--dispatch-surface); }
 footer { color: var(--dispatch-muted); padding-bottom: 1.5rem; font-size: .85rem; font-weight: 650; }
 footer span { color: #785600; margin-inline: .35rem; }
+.owner-voucher-preview {
+  width: 100%;
+  height: 700px;
+  border: 0;
+}

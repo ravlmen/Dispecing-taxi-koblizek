@@ -2,6 +2,8 @@ import { addMinutes, availabilityFromShifts, bookingDays, dateFormat, dayRange, 
 import { createShiftCalendar } from './shift-calendar.js';
 import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
 import { dispatchBases } from './dispatch-bases.js';
+import { filterWalletsByStatus, summarizeWallets, walletDisplayValue, walletStatusLabel } from './wallets.js';
+import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary, exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher, summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherRedemptions, voucherStateLabel } from './finance-vouchers.js';
 
 const byId = (id) => document.getElementById(id);
 for (const input of document.querySelectorAll('input[name="pickup"], input[name="destination"]')) {
@@ -23,6 +25,7 @@ let accountVersion = 0;
 let ownerFinancialView = 'wallets';
 let ownerFinancialRows = [];
 let ownerFinancialRequest = 0;
+let ownerFinancialSelection = null;
 let ownerPendingPollTimer = null;
 let ownerPendingPollToken = 0;
 let ownerPendingPollInFlight = false;
@@ -1836,7 +1839,8 @@ async function loadOwnerPromotionalVouchers() {
         voucher.createdAt ? new Date(voucher.createdAt).toLocaleString('cs-CZ') : '—',
         voucher.expiresAt ? new Date(voucher.expiresAt).toLocaleString('cs-CZ') : '—',
         voucher.state,
-        voucher.redemptions?.map((entry) => `${entry.customerName || entry.customerPhone} · ${new Date(entry.redeemedAt).toLocaleString('cs-CZ')} · ${entry.amountCzk} Kč`).join('\n') || '—',
+        voucherRedemptions(voucher) === null ? 'Nedostupné'
+          : voucher.redemptions.map((entry) => `${entry.customerName || entry.customerPhone || 'Nedostupné'} · ${entry.redeemedAt ? new Date(entry.redeemedAt).toLocaleString('cs-CZ') : 'Nedostupné'} · ${entry.amountCzk ?? 'Nedostupné'} Kč`).join('\n') || 'Žádné',
       ]) {
         const cell = document.createElement('td');
         cell.style.whiteSpace = 'pre-line';
@@ -1853,14 +1857,22 @@ async function loadOwnerPromotionalVouchers() {
       download.textContent = 'Stáhnout PDF';
       download.href = pdf.href;
       download.download = `poukaz-${voucher.code ?? voucher.id}.pdf`;
-      actions.append(pdf, document.createTextNode(' · '), download);
+      const documentLink = document.createElement('a');
+      documentLink.textContent = 'Evidenční doklad';
+      documentLink.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/receipt/pdf`;
+      documentLink.target = '_blank';
+      documentLink.rel = 'noopener';
+      actions.append(pdf, document.createTextNode(' · '), download, document.createTextNode(' · '), documentLink,
+        voucherActionButtons(voucher, 'owner-vouchers-status', loadOwnerPromotionalVouchers));
       if (voucher.state === 'active') {
         const deactivate = document.createElement('button');
         deactivate.type = 'button';
         deactivate.className = 'secondary';
         deactivate.textContent = 'Deaktivovat';
         deactivate.addEventListener('click', () => withButton(deactivate, async () => {
-          await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/deactivate`, 'POST', {});
+          const reason = window.prompt('Uveďte důvod storna poukazu (alespoň 3 znaky):');
+          if (reason === null) return;
+          await api(`dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/deactivate`, 'POST', { reason });
           await loadOwnerPromotionalVouchers();
           message('owner-vouchers-status', 'Poukaz byl deaktivován.');
         }));
@@ -1902,7 +1914,7 @@ async function loadOwnerFinancialSummary() {
     }
     byId('owner-voucher-settings-form').elements.voucherPresetAmountsCzk.value =
       voucherSettings.voucherPresetAmountsCzk.join(', ');
-    const money = (amount) => `${Number(amount).toLocaleString('cs-CZ')} Kč`;
+    const money = (amount) => Number.isSafeInteger(amount) ? `${amount.toLocaleString('cs-CZ')} Kč` : 'Nedostupné';
     const groups = [
       ['Dokončené jízdy', [
         ['Počet jízd', summary.rides.count],
@@ -1916,9 +1928,9 @@ async function loadOwnerFinancialSummary() {
         ['Počet peněženek', summary.wallets.accounts],
         ['Zákazníci s kladným zůstatkem', summary.wallets.positiveAccounts],
         ['Celkový zůstatek', money(summary.wallets.balanceCzk)],
-        ['Zaplacený kredit', money(summary.wallets.balances.paid ?? 0)],
-        ['Bonusový kredit', money(summary.wallets.balances.bonus ?? 0)],
-        ['Poukazový kredit', money(summary.wallets.balances.voucher ?? 0)],
+        ['Zaplacený kredit', money(summary.wallets.balances.paid)],
+        ['Bonusový kredit', money(summary.wallets.balances.bonus)],
+        ['Poukazový kredit', money(summary.wallets.balances.voucher)],
         ['Rezervovaný kredit', money(summary.wallets.reservedCzk)],
         ['Rezervace na jízdách', money(summary.wallets.rideReservedCzk)],
         ['Rezervováno na vrácení', money(summary.wallets.refundReservedCzk)],
@@ -1930,15 +1942,22 @@ async function loadOwnerFinancialSummary() {
         ['Čistě přijatá dobití', money(summary.topups.netReceivedCzk)],
       ]],
       ['Dárkové poukazy', [
+        ['Počet vydaných', summary.vouchers.issuedCount ?? 'Nedostupné'],
         ['Počet prodaných', summary.vouchers.soldCount],
+        ['Počet bezplatných', summary.vouchers.promotionalCount ?? 'Nedostupné'],
+        ['Nominální hodnota všech vydaných', money(summary.vouchers.issuedValueCzk)],
         ['Přijaté platby', money(summary.vouchers.paidCzk)],
         ['Připsané bonusy', money(summary.vouchers.bonusCzk)],
         ['Vystavená hodnota', money(summary.vouchers.valueCzk)],
-        ['Nevyčerpaná hodnota', money(summary.vouchers.outstandingCzk)],
+        ['Nevyužitá hodnota poukazů', money(summary.vouchers.outstandingCzk)],
         ['Aktivní poukazy', summary.vouchers.outstandingCount],
         ['Uplatněné poukazy', summary.vouchers.redeemedCount],
+        ['Hodnota uplatněná do peněženek', money(summary.vouchers.redeemedValueCzk)],
         ['Neplatné poukazy', summary.vouchers.invalidCount],
+        ['Nevyužitá hodnota po expiraci', money(summary.vouchers.expiredValueCzk)],
+        ['Končí do 30 dnů', summary.vouchers.expiringCount ?? 'Nedostupné'],
         ['Stornované poukazy', summary.vouchers.cancelledCount],
+        ['Hodnota stornovaných poukazů', money(summary.vouchers.cancelledValueCzk)],
         ['Čekající nákupy', summary.vouchers.pendingCount],
       ]],
       ['Slevy a vrácení', [
@@ -1983,22 +2002,107 @@ async function loadOwnerFinancialSummary() {
 function financialQuery() {
   const query = new URLSearchParams();
   for (const [key, value] of new FormData(byId('owner-financial-filters'))) {
-    if (typeof value === 'string' && value.trim()) query.set(key, value.trim());
+    if (!['walletStatus', 'redeemedFrom', 'redeemedTo'].includes(key) && typeof value === 'string' && value.trim()) query.set(key, value.trim());
   }
   return query.toString();
 }
 
 function financialCell(value, key) {
-  if (value === null || value === undefined || value === '') return '—';
+  if (value === null || value === undefined || value === '') return 'Nedostupné';
   if (typeof value === 'number' && /(?:Czk|amount|balance|reserved|received|refunded|value|discount)/i.test(key)) {
     return `${value.toLocaleString('cs-CZ')} Kč`;
   }
   if (typeof value === 'number' && Number.isFinite(value)) return value.toLocaleString('cs-CZ');
   if (typeof value === 'boolean') return value ? 'Ano' : 'Ne';
-  if (typeof value === 'string' && /^\d{4}-\d\d-\d\dT/.test(value)) {
+  if (typeof value === 'string' && /^\d{4}-\d\d-\d\d(?:T|$)/.test(value)) {
     return new Date(value).toLocaleString('cs-CZ');
   }
   return String(value);
+}
+
+function openFinancialSelection(view, id, key = 'id') {
+  byId('owner-financial-filters').reset();
+  ownerFinancialView = view;
+  ownerFinancialSelection = { view, id: String(id), key };
+  for (const candidate of document.querySelectorAll('[data-financial-view]')) {
+    candidate.setAttribute('aria-pressed', String(candidate.dataset.financialView === view));
+  }
+  byId('owner-wallet-status-filter-label').hidden = view !== 'wallets';
+  void loadOwnerFinancialDetail();
+}
+
+function financialLink(label, view, id, key) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = label;
+  button.addEventListener('click', () => openFinancialSelection(view, id, key));
+  return button;
+}
+
+function financialDetails(label, pairs) {
+  const details = document.createElement('details');
+  const summary = document.createElement('summary');
+  summary.textContent = label;
+  const list = document.createElement('dl');
+  for (const [name, value] of pairs) {
+    const term = document.createElement('dt');
+    const data = document.createElement('dd');
+    term.textContent = name;
+    data.textContent = value === null || value === undefined || value === '' ? 'Nedostupné' : String(value);
+    list.append(term, data);
+  }
+  details.append(summary, list);
+  return details;
+}
+
+function voucherActionButtons(voucher, statusId, refresh) {
+  const fragment = document.createDocumentFragment();
+  if (voucher.id == null || voucher.id === '') return fragment;
+  const actions = [];
+  if (voucher.metadata?.source === 'promotional' && voucher.state === 'active') {
+    actions.push(['Odeslat bezplatný poukaz', sendFreeVoucher, 'Požadavek na odeslání přijat; stav ověřte v historii. Doručení není potvrzeno.']);
+    actions.push(['Opravit doručovací adresu', correctFreeVoucherRecipient, 'Doručovací adresa byla opravena.']);
+    const target = freeVoucherDeliveryTarget(voucher);
+    if (target) actions.push([`Znovu odeslat původní poukaz na ${target}`, resendFreeVoucher, 'Požadavek na znovuodeslání přijat.']);
+    if (voucher.deliveryNeedsResend === true || voucher.deliveryPendingRecipientEmail) {
+      const warning = document.createElement('p');
+      warning.textContent = 'Nová adresa vyžaduje výslovné odeslání; automatické opakování je pozastaveno. Případný stav sent a doručení patří pouze poslednímu pokusu na původní adresu.';
+      fragment.append(warning);
+    }
+  }
+  const history = voucherRedemptions(voucher);
+  if (voucher.metadata?.source !== 'promotional' && voucher.paymentVerified === true
+      && voucher.state === 'active' && history !== null && history.length === 0) {
+    actions.push(['Stornovat placený poukaz', cancelPaidVoucher,
+      'Poukaz byl stornován. Peníze nebyly vráceny; refundaci je nutné provést samostatně.']);
+  }
+  for (const [label, action, success] of actions) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'secondary';
+    button.textContent = label;
+    if ([correctFreeVoucherRecipient, resendFreeVoucher].includes(action) && voucher.deliveryStatus === 'sending') {
+      button.disabled = true;
+      button.title = 'Během odesílání nelze adresu měnit.';
+    }
+    button.addEventListener('click', () => void withButton(button, async () => {
+      const version = accountVersion;
+      try {
+        const done = await action({
+          voucher, prompt: (text, value) => window.prompt(text, value),
+          confirm: (text) => window.confirm(text), api,
+        });
+        if (!done) return;
+        await refresh();
+        if (version === accountVersion) message(statusId, done.message ?? success);
+      } catch (error) {
+        accountError(statusId, error, version);
+      }
+    }));
+    fragment.append(button);
+  }
+  return fragment;
 }
 
 function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
@@ -2030,7 +2134,62 @@ function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
       const cell = document.createElement('td');
       let value = row[key];
       if (key === 'redemptions' && Array.isArray(value)) value = value.length;
-      if (key === 'topupReceipt') {
+      if (key === 'voucherDetails') {
+        const details = financialDetails('Otevřít detail', voucherDetails(row));
+        const redemptions = voucherRedemptions(row);
+        const history = document.createElement('p');
+        history.textContent = redemptions === null ? 'Historie uplatnění: Nedostupné'
+          : redemptions.length ? 'Uplatnění:' : 'Uplatnění: žádné';
+        details.append(history);
+        for (const redemption of redemptions || []) {
+          details.append(financialDetails('Uplatnění', [
+            ['Datum', redemption.redeemedAt], ['Zákazník', redemption.customerName],
+            ['Telefon', redemption.customerPhone], ['E-mail', redemption.customerEmail],
+            ['ID zákazníka', redemption.customerId], ['Připsáno Kč', redemption.amountCzk],
+            ['Bonus Kč', redemption.bonusCzk], ['Čerpání Kč', redemption.consumptionCzk],
+            ['Zbývá včetně rezervací Kč', redemption.remainingCreditCzk],
+            ['Z toho rezervováno Kč', redemption.reservedCreditCzk],
+            ['ID transakce', redemption.transactionId],
+          ]));
+          if (redemption.customerId != null && redemption.customerId !== '') {
+            details.append(financialLink('Otevřít zákazníka', 'wallets', redemption.customerId, 'customerId'));
+          } else if (redemption.customerPhone) {
+            details.append(financialLink('Otevřít zákazníka podle telefonu', 'wallets', redemption.customerPhone, 'customerPhone'));
+          }
+          const allocationHeading = document.createElement('p');
+          allocationHeading.textContent = Array.isArray(redemption.allocations)
+            ? `Rezervace a jízdy: ${redemption.allocations.length}` : 'Rezervace a jízdy: Nedostupné';
+          details.append(allocationHeading);
+          for (const allocation of Array.isArray(redemption.allocations) ? redemption.allocations : []) {
+            if (!allocation || typeof allocation !== 'object') continue;
+            details.append(financialDetails('Pohyb rezervace / jízdy', [
+              ['Poukaz ID', allocation.voucherId], ['Rezervace ID', allocation.reservationId],
+              ['Jízda ID', allocation.rideId], ['Stav', allocation.status], ['Částka Kč', allocation.amountCzk],
+              ['Vytvořeno', allocation.createdAt], ['Vyúčtováno', allocation.settledAt],
+            ]));
+          }
+        }
+        cell.append(details);
+      } else if (key === 'customerVouchers') {
+        const entries = row.customerVouchers;
+        if (entries === null) cell.textContent = 'Nedostupné';
+        else {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = `Poukazy (${entries.length})`;
+          details.append(summary);
+          for (const { voucher, redemption } of entries) {
+            details.append(financialDetails(voucher.code || 'Poukaz', [
+              ['Původní hodnota Kč', voucher.valueCzk], ['Uplatněno', redemption.redeemedAt],
+              ['Připsáno Kč', redemption.amountCzk], ['Bonus Kč', redemption.bonusCzk],
+              ['Čerpáno Kč', redemption.consumptionCzk], ['Zbývá včetně rezervací Kč', redemption.remainingCreditCzk],
+              ['Z toho rezervováno Kč', redemption.reservedCreditCzk], ['ID transakce', redemption.transactionId],
+            ]));
+            if (voucher.id != null && voucher.id !== '') details.append(financialLink('Otevřít poukaz', 'vouchers', voucher.id));
+          }
+          cell.append(details);
+        }
+      } else if (key === 'topupReceipt') {
         if (row.recordType === 'wallet_topup' && row.paidAt && row.paymentId) {
           const link = document.createElement('a');
           link.textContent = 'Stáhnout potvrzení';
@@ -2065,7 +2224,7 @@ function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
           cell.textContent = '—';
         }
       } else if (key === 'documents') {
-        if (value) {
+        if (value && row.id != null && row.id !== '') {
           const preview = document.createElement('a');
           preview.textContent = 'Zobrazit PDF';
           preview.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/pdf`;
@@ -2120,9 +2279,66 @@ function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
             }));
             cell.append(resend);
           }
-        } else {
-          cell.textContent = '—';
         }
+        cell.append(voucherActionButtons(row, 'owner-financial-status', async () => {
+          await Promise.all([loadOwnerFinancialDetail(), loadOwnerFinancialSummary()]);
+        }));
+        if (!cell.hasChildNodes()) cell.textContent = '—';
+      } else if (key === 'walletHistory') {
+        if (!row.customerPhone) {
+          cell.textContent = 'Nedostupné';
+          tableRow.append(cell);
+          continue;
+        }
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'secondary';
+        button.textContent = 'Historie transakcí';
+        button.addEventListener('click', () => {
+          openFinancialSelection('transactions', row.customerPhone, 'customerPhone');
+        });
+        cell.append(button);
+      } else if (key === 'notificationHistory') {
+        if (!Array.isArray(value)) {
+          cell.textContent = 'Nedostupné';
+        } else if (value.length === 0) {
+          cell.textContent = 'Zatím žádná';
+        } else {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = `Upozornění (${value.length})`;
+          const list = document.createElement('ul');
+          const labels = { claimed: 'Stav odeslání nejistý', sent: 'Předáno e-mailové službě',
+            failed: 'Chyba odeslání', cancelled: 'Zrušeno po změně platnosti' };
+          for (const notification of value) {
+            const item = document.createElement('li');
+            item.textContent = `${notification.daysBefore} dní před ${financialCell(notification.expiresAt, 'expiresAt')}: `
+              + `${labels[notification.state] || notification.state}`
+              + (notification.providerStatus ? ` · stav doručení: ${notification.providerStatus}` : '')
+              + (notification.error ? ` · ${notification.error}` : '');
+            list.append(item);
+          }
+          details.append(summary, list);
+          cell.append(details);
+        }
+      } else if (key === 'refundCancellation') {
+        if (row.type === 'wallet_refund' && row.state === 'pending' && row.id?.startsWith('refund-')) {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'secondary';
+          button.textContent = 'Zrušit žádost';
+          button.addEventListener('click', () => void withButton(button, async () => {
+            if (!window.confirm('Opravdu peníze dosud nebyly vráceny? Zrušení uvolní rezervovaný kredit.')) return;
+            const reason = window.prompt('Uveďte důvod zrušení žádosti (nejméně 3 znaky):');
+            if (reason === null) return;
+            await api('dispatch-staff/financial/wallet-refunds/cancel', 'POST', {
+              refundId: row.id.slice('refund-'.length), reason, paymentNotRefunded: true,
+            });
+            await loadOwnerFinancialDetail();
+            message('owner-financial-status', 'Žádost o vrácení byla zrušena.');
+          }));
+          cell.append(button);
+        } else cell.textContent = '—';
       } else {
         if (key === 'deliverySummary') cell.style.whiteSpace = 'pre-wrap';
         cell.textContent = financialCell(value, key);
@@ -2140,40 +2356,205 @@ async function loadOwnerFinancialDetail() {
   const request = ++ownerFinancialRequest;
   const root = byId('owner-financial-detail');
   root.replaceChildren();
+  ownerFinancialRows = [];
   message('owner-financial-status', 'Načítám finanční evidenci…');
   const query = financialQuery();
   const suffix = query ? `?${query}` : '';
   const endpoints = {
     wallets: `dispatch-staff/financial/wallets${suffix}`,
-    vouchers: `dispatch-staff/financial/vouchers${suffix}`,
+    vouchers: 'dispatch-staff/financial/vouchers',
     payments: `dispatch-staff/financial/payments${suffix}`,
     transactions: `dispatch-staff/financial/transactions${suffix}`,
   };
   try {
-    const data = await api(endpoints[ownerFinancialView]);
+    const data = await api(ownerFinancialView === 'wallets' && ownerFinancialSelection?.view === 'wallets'
+      ? 'dispatch-staff/financial/wallets' : endpoints[ownerFinancialView]);
     if (version !== accountVersion || request !== ownerFinancialRequest || user?.role !== 'owner') return;
     if (ownerFinancialView === 'wallets') {
-      ownerFinancialRows = data.wallets;
-      appendFinancialTable(root, 'Zůstatky zákazníků', data.wallets, [
-        ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['balanceCzk', 'Zůstatek'],
+      if (!Array.isArray(data.wallets)
+          || data.wallets.some((wallet) => !wallet || typeof wallet !== 'object' || Array.isArray(wallet))) {
+        throw new Error('Seznam peněženek má neplatný formát.');
+      }
+      const allWallets = ownerFinancialSelection?.view === 'wallets'
+        ? data.wallets.filter((wallet) => wallet[ownerFinancialSelection.key] != null
+          && String(wallet[ownerFinancialSelection.key]).trim() === ownerFinancialSelection.id.trim())
+        : data.wallets;
+      if (ownerFinancialSelection?.view === 'wallets' && allWallets.length > 1) {
+        throw new Error('Zákaznický identifikátor není jednoznačný; propojení nelze bezpečně otevřít.');
+      }
+      const { vouchers: linkedVouchers, warning: linkedVouchersWarning } = await loadLinkedVouchers(api);
+      if (version !== accountVersion || request !== ownerFinancialRequest || user?.role !== 'owner') return;
+      if (linkedVouchersWarning) {
+        const warning = document.createElement('p');
+        warning.setAttribute('role', 'alert');
+        warning.textContent = linkedVouchersWarning;
+        root.append(warning);
+      }
+      const summaryData = query ? await api('dispatch-staff/financial/wallets') : data;
+      if (version !== accountVersion || request !== ownerFinancialRequest || user?.role !== 'owner') return;
+      if (!Array.isArray(summaryData.wallets)
+          || summaryData.wallets.some((wallet) => !wallet || typeof wallet !== 'object' || Array.isArray(wallet))) {
+        throw new Error('Souhrn peněženek má neplatný formát.');
+      }
+      const summary = summarizeWallets(summaryData.wallets);
+      const money = (amount) => amount === null ? 'Nedostupné' : `${amount.toLocaleString('cs-CZ')} Kč`;
+      const walletCount = (count) => count === null ? 'Nedostupné' : count.toLocaleString('cs-CZ');
+      const summaryRows = [
+        ['Počet peněženek', walletCount(summary.count)],
+        ['Aktivní', walletCount(summary.countByStatus.active)],
+        ['Brzy expiruje', walletCount(summary.countByStatus.expiring)],
+        ['Expirované', walletCount(summary.countByStatus.expired)],
+        ['Bez dobití', walletCount(summary.countByStatus.no_topup)],
+        ['Zaplacený kredit', money(summary.paidCzk)],
+        ['Bonusový kredit', money(summary.bonusCzk)],
+        ['Zůstatek celkem', money(summary.balanceCzk)],
+        ['Expirovaný zaplacený kredit', money(summary.expiredPaidCzk)],
+      ];
+      const summarySection = document.createElement('section');
+      summarySection.className = 'wallet-summary';
+      const summaryHeading = document.createElement('h3');
+      summaryHeading.textContent = 'Souhrn peněženek';
+      const summaryCards = document.createElement('div');
+      summaryCards.className = 'financial-summary-cards';
+      for (const [label, value] of summaryRows) {
+        const card = document.createElement('article');
+        card.className = 'financial-summary-card';
+        const name = document.createElement('span');
+        name.textContent = label;
+        const amount = document.createElement('strong');
+        amount.textContent = value;
+        card.append(name, amount);
+        summaryCards.append(card);
+      }
+      summarySection.append(summaryHeading, summaryCards);
+      root.append(summarySection);
+      if (summary.warnings.length) {
+        const warnings = document.createElement('ul');
+        warnings.className = 'wallet-alerts';
+        warnings.setAttribute('aria-label', 'Upozornění k peněženkám');
+        for (const warning of summary.warnings) {
+          const item = document.createElement('li');
+          item.textContent = warning;
+          warnings.append(item);
+        }
+        root.append(warnings);
+      }
+      const identityCounts = { customerId: new Map(), customerPhone: new Map() };
+      for (const candidate of data.wallets) {
+        for (const [key, counts] of Object.entries(identityCounts)) {
+          const value = candidate[key] == null ? '' : String(candidate[key]).trim();
+          if (value) counts.set(value, (counts.get(value) || 0) + 1);
+        }
+      }
+      const wallets = filterWalletsByStatus(allWallets, byId('owner-financial-filters').elements.walletStatus.value)
+        .map((wallet) => {
+          const identities = Object.entries(identityCounts).map(([key, counts]) => {
+            const value = wallet[key] == null ? '' : String(wallet[key]).trim();
+            return value ? counts.get(value) === 1 : null;
+          });
+          const unique = identities.includes(true) && !identities.includes(false);
+          const safeVouchers = unique ? linkedVouchers : null;
+          return ({
+          ...wallet,
+          paidCzk: walletDisplayValue(wallet, 'paidCzk'),
+          bonusCzk: walletDisplayValue(wallet, 'bonusCzk'),
+          voucherCzk: walletDisplayValue(wallet, 'voucherCzk'),
+          voucherRedemptionCount: walletDisplayValue(wallet, 'voucherRedemptionCount'),
+          voucherPaidCreditedCzk: walletDisplayValue(wallet, 'voucherPaidCreditedCzk'),
+          voucherBonusCreditedCzk: walletDisplayValue(wallet, 'voucherBonusCreditedCzk'),
+          voucherFreeCreditedCzk: walletDisplayValue(wallet, 'voucherFreeCreditedCzk'),
+          voucherUnknownCreditedCzk: walletDisplayValue(wallet, 'voucherUnknownCreditedCzk'),
+          balanceCzk: walletDisplayValue(wallet, 'balanceCzk'),
+          lastTopupAt: walletDisplayValue(wallet, 'lastTopupAt'),
+          expiresAt: walletDisplayValue(wallet, 'expiresAt'),
+          walletStatusLabel: walletStatusLabel(wallet.walletStatus),
+          expiredPaidCzk: walletDisplayValue(wallet, 'expiredPaidCzk'),
+          reservedCzk: walletDisplayValue(wallet, 'reservedCzk'),
+          availableCzk: walletDisplayValue(wallet, 'availableCzk'),
+          positive: walletDisplayValue(wallet, 'positive'),
+          ...Object.fromEntries(['voucherTrackedConsumptionCzk', 'voucherTrackedRemainingCzk',
+            'voucherUnattributedBalanceCzk', 'voucherPaidRemainingCzk', 'voucherFreeRemainingCzk',
+            'voucherBonusRemainingCzk', 'voucherUnknownRemainingCzk', 'totalPaidTopupCzk', 'rideCreditConsumedCzk',
+            'voucherRideConsumedCzk', 'voucherUnattributedConsumptionCzk']
+            .map((key) => [key, walletDisplayValue(wallet, key)])),
+          customerVouchers: customerVouchers(wallet, safeVouchers),
+          customerVoucherSummary: customerVoucherSummary(wallet, safeVouchers),
+          });
+        });
+      for (const wallet of wallets) {
+        for (const key of ['count', 'nominalCzk', 'creditedCzk', 'consumptionCzk', 'remainingCreditCzk', 'bonusCzk']) {
+          wallet[`customerVoucher_${key}`] = wallet.customerVoucherSummary?.[key] ?? 'Nedostupné';
+        }
+      }
+      ownerFinancialRows = wallets;
+      appendFinancialTable(root, 'Peněženky zákazníků', wallets, [
+        ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['customerEmail', 'E-mail'],
+        ['totalPaidTopupCzk', 'Prokazatelně připsaná peněžní dobití před vratkami'], ['rideCreditConsumedCzk', 'Úhrady jízd ze všech složek kreditu'],
+        ['voucherRideConsumedCzk', 'Úhrady jízd z poukazové složky'], ['voucherUnattributedConsumptionCzk', 'Z toho bez doloženého poukazu'],
+        ['paidCzk', 'Zaplacený kredit'], ['bonusCzk', 'Bonusový kredit'], ['voucherCzk', 'Poukazový kredit'],
+        ['voucherRedemptionCount', 'Počet uplatněných poukazů'],
+        ['voucherPaidCreditedCzk', 'Ze zaplacených poukazů připsáno'],
+        ['voucherBonusCreditedCzk', 'Bonus z poukazů připsán'],
+        ['voucherFreeCreditedCzk', 'Z bezplatných poukazů připsáno'],
+        ['voucherUnknownCreditedCzk', 'Z poukazů s neověřeným původem připsáno'],
+        ['customerVoucher_count', 'Počet propojených poukazů'], ['customerVoucher_nominalCzk', 'Nominální hodnota poukazů'],
+        ['customerVoucher_creditedCzk', 'Z poukazů připsáno včetně bonusů'], ['customerVoucher_consumptionCzk', 'Z poukazů čerpáno'],
+        ['customerVoucher_remainingCreditCzk', 'Z poukazů zbývá včetně rezervací'], ['customerVoucher_bonusCzk', 'Bonusy z poukazů'],
+        ['voucherTrackedConsumptionCzk', 'Čerpáno ze sledovaných poukazů'],
+        ['voucherTrackedRemainingCzk', 'Zbývá ze sledovaných poukazů včetně rezervací'],
+        ['voucherUnattributedBalanceCzk', 'Historický nepřiřazený zůstatek'],
+        ['voucherPaidRemainingCzk', 'Zbývá z placených poukazů'], ['voucherFreeRemainingCzk', 'Zbývá z bezplatných poukazů'],
+        ['voucherBonusRemainingCzk', 'Zbývá bonus z poukazů'], ['voucherUnknownRemainingCzk', 'Zbývá z neověřeného zdroje'],
+        ['balanceCzk', 'Zůstatek celkem'], ['lastTopupAt', 'Poslední dobití'], ['expiresAt', 'Platnost do'],
+        ['walletStatusLabel', 'Stav'], ['expiredPaidCzk', 'Expirovaný zaplacený kredit'],
         ['reservedCzk', 'Rezervováno'], ['availableCzk', 'Dostupné'], ['positive', 'Kladný zůstatek'],
-      ]);
+        ['customerVouchers', 'Detail zákazníka a poukazy'], ['walletHistory', 'Historie transakcí'], ['notificationHistory', 'Historie upozornění'],
+      ], 'Peněženky pro zvolený stav nebyly nalezeny.');
+      byId('owner-wallet-status-filter-label').hidden = false;
     } else if (ownerFinancialView === 'vouchers') {
-      const voucherStateLabel = (voucher) => {
-        if (voucher.state === 'expired') return 'Expirovaný';
-        if (voucher.state === 'pending') return 'Čeká na platbu';
-        if (voucher.state === 'active' && voucher.remainingCzk < voucher.valueCzk) return 'Částečně využitý';
-        if (voucher.state === 'active') return 'Aktivní';
-        if (voucher.state === 'redeemed') return 'Vyčerpaný';
-        if (voucher.state === 'cancelled') return 'Zrušený';
-        if (voucher.state === 'refunded') return 'Vrácený';
-        return voucher.state || '—';
-      };
-      const isVoucherPaid = (voucher) => voucher.paymentStatus === 'paid'
-        || (!voucher.paymentStatus && Boolean(voucher.paymentId) && voucher.state === 'active');
+      if (!Array.isArray(data.vouchers) || data.vouchers.some((v) => !v || typeof v !== 'object' || Array.isArray(v))) {
+        throw new Error('Seznam poukazů má neplatný formát.');
+      }
+      const filters = Object.fromEntries(new FormData(byId('owner-financial-filters')));
+      const selected = ownerFinancialSelection?.view === 'vouchers'
+        ? data.vouchers.filter((voucher) => voucher.id != null && String(voucher.id) === ownerFinancialSelection.id)
+        : filterVouchers(data.vouchers, filters);
+      if (data.vouchers.some((voucher) => voucherRedemptions(voucher) === null)) {
+        const warning = document.createElement('p');
+        warning.textContent = 'U části poukazů není historie uplatnění dostupná. Vyhledání podle uplatnění nebo zákazníka může být neúplné.';
+        root.append(warning);
+      }
+      const metrics = summarizeVouchers(selected);
+      const summarySection = document.createElement('section');
+      const summaryHeading = document.createElement('h3');
+      summaryHeading.textContent = 'Souhrn vybraných poukazů';
+      const cards = document.createElement('div');
+      cards.className = 'financial-summary-cards';
+      for (const [label, value, money] of [
+        ['Vydáno', metrics.issued], ['Prodané', metrics.sold], ['Bezplatné', metrics.free],
+        ['Nominální hodnota', metrics.nominal, true], ['Přijaté platby', metrics.received, true],
+        ['Uplatněné', metrics.redeemed], ['Neuplatněné', metrics.unredeemed],
+        ['Uplatněná hodnota', metrics.redeemedValue, true], ['Nevyužitá hodnota aktivních poukazů', metrics.outstanding, true],
+        ['Expirované', metrics.expired], ['Nominální hodnota expirovaných', metrics.expiredValue, true],
+        ['Stornované', metrics.cancelled], ['Nominální hodnota stornovaných', metrics.cancelledValue, true],
+        ['Přiznané bonusy při uplatnění', metrics.bonuses, true],
+      ]) {
+        const card = document.createElement('article');
+        card.className = 'financial-summary-card';
+        const name = document.createElement('span');
+        const amount = document.createElement('strong');
+        name.textContent = label;
+        amount.textContent = value === null ? 'Nedostupné' : `${value.toLocaleString('cs-CZ')}${money ? ' Kč' : ''}`;
+        card.append(name, amount);
+        cards.append(card);
+      }
+      summarySection.append(summaryHeading, cards);
+      root.append(summarySection);
+      const isVoucherPaid = (voucher) => voucher.paymentVerified === true;
       const paymentStatusLabel = (voucher) => {
         if (voucher.metadata?.source === 'promotional') return 'Propagační';
         if (isVoucherPaid(voucher)) return 'Zaplaceno';
+        if (voucher.paymentStatus === 'paid') return 'Nesoulad – ověřte platbu';
         if (voucher.paymentStatus === 'pending' || voucher.state === 'pending') return 'Čeká';
         if (voucher.paymentStatus === 'cancelled' || voucher.state === 'cancelled') return 'Zrušeno';
         if (voucher.paymentStatus === 'refunded' || voucher.state === 'refunded') return 'Vráceno';
@@ -2197,9 +2578,11 @@ async function loadOwnerFinancialDetail() {
         deferred: 'Dočasně odloženo',
         invalid: 'Neplatná adresa',
       };
-      const vouchers = data.vouchers.map((voucher) => ({
+      const vouchers = selected.map((voucher) => ({
         ...voucher,
         isVoucherPaid: isVoucherPaid(voucher),
+        confirmedPaidCzk: isVoucherPaid(voucher) ? voucher.paidCzk
+          : voucher.metadata?.source === 'promotional' ? 0 : null,
         sourceLabel: voucher.metadata?.source === 'promotional' ? 'Propagační'
           : voucher.paymentId ? 'Zakoupený'
           : voucher.state === 'pending' ? 'Nákup – čeká na platbu' : 'Neznámý',
@@ -2208,14 +2591,14 @@ async function loadOwnerFinancialDetail() {
         deliveryStatusLabel: deliveryStatusLabels[voucher.deliveryStatus] ?? voucher.deliveryStatus ?? '—',
         providerDeliveryStatusLabel: providerStatusLabels[voucher.providerDeliveryStatus]
           ?? voucher.providerDeliveryStatus ?? '—',
-        recipientEmail: voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? null,
-        documents: voucher.metadata?.source !== 'promotional' && isVoucherPaid(voucher),
+        recipientEmail: voucher.recipientEmail ?? voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? null,
+        documents: voucher.metadata?.source === 'promotional' || isVoucherPaid(voucher),
         deliverySummary: [
-          `E-mail kupujícího: ${voucher.purchaserEmail || 'neuveden'}`,
-          `E-mail příjemce: ${voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? 'neuveden'}`,
-          `Odeslání: ${deliveryStatusLabels[voucher.deliveryStatus] ?? voucher.deliveryStatus ?? 'neznámý'}; pokusů: ${voucher.deliveryAttempts ?? 0}`,
+          `E-mail kupujícího: ${voucher.purchaserEmail || 'Nedostupné'}`,
+          `E-mail příjemce: ${voucher.metadata?.recipientEmail ?? voucher.metadata?.recipient_email ?? 'Nedostupné'}`,
+          `Odeslání: ${deliveryStatusLabels[voucher.deliveryStatus] ?? voucher.deliveryStatus ?? 'neznámý'}; pokusů: ${voucher.deliveryAttempts ?? 'Nedostupné'}`,
           `Potvrzení služby: ${providerStatusLabels[voucher.providerDeliveryStatus] ?? voucher.providerDeliveryStatus ?? 'zatím není k dispozici'}`,
-          ...(voucher.deliveryHistory || []).map((event) => {
+          ...(Array.isArray(voucher.deliveryHistory) ? voucher.deliveryHistory : []).map((event) => {
             const date = event.createdAt ? new Date(event.createdAt).toLocaleString('cs-CZ') : 'bez data';
             const recipient = event.recipientEmail ? ` → ${event.recipientEmail}` : '';
             const note = event.note ? `; poznámka: ${event.note}` : '';
@@ -2224,30 +2607,33 @@ async function loadOwnerFinancialDetail() {
           }),
         ].join('\n'),
       }));
-      const redemptions = vouchers.flatMap((voucher) => voucher.redemptions.map((redemption) => ({
-        ...redemption, recordType: 'redemption', voucherCode: voucher.code,
+      const redemptions = vouchers.flatMap((voucher) => (voucherRedemptions(voucher) || []).map((redemption) => ({
+        ...redemption, recordType: 'redemption', voucherCode: voucher.code, redemptionBonusCzk: redemption.bonusCzk,
       })));
-      ownerFinancialRows = [
-        ...vouchers.map((voucher) => ({ ...voucher, recordType: 'voucher' })),
-        ...redemptions,
-      ];
+      ownerFinancialRows = voucherExportRows(vouchers);
       appendFinancialTable(root, 'Poukazy a uplatnění', vouchers, [
-        ['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno'],
-        ['bonusCzk', 'Bonus'], ['valueCzk', 'Původní hodnota'], ['remainingCzk', 'Zbývající kredit'],
+        ['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['confirmedPaidCzk', 'Potvrzeno Kč'],
+        ['bonusCzk', 'Bonus'], ['valueCzk', 'Původní hodnota'], ['remainingCzk', 'Nevyužitá hodnota poukazu'],
+        ['consumptionCzk', 'Čerpáno z kreditu'], ['remainingCreditCzk', 'Kredit zbývá včetně rezervací'], ['reservedCreditCzk', 'Z toho rezervováno'],
         ['expiresAt', 'Platnost do'], ['voucherStateLabel', 'Stav poukazu'],
         ['paymentStatusLabel', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
         ['recipientEmail', 'E-mail příjemce (pokud zadán)'], ['recipientName', 'Obdarovaný'], ['recipientMessage', 'Věnování'],
         ['deliveryStatusLabel', 'Stav odeslání'], ['providerDeliveryStatusLabel', 'Doručení'],
+        ['deliveryRecipientEmail', 'Adresa posledního pokusu (stav sent patří této adrese)'],
+        ['deliveryPendingRecipientEmail', 'Nová adresa čekající na odeslání'],
+        ['deliveryNeedsResend', 'Nutné výslovné znovuodeslání na novou adresu'],
         ['deliverySummary', 'Historie e-mailů'], ['redemptions', 'Počet uplatnění'],
-        ['documents', 'Doklad'], ['voucherDeliveryActions', 'Akce doručení'],
+        ['voucherDetails', 'Detail'], ['documents', 'Doklad'], ['voucherDeliveryActions', 'Akce doručení'],
       ]);
       appendFinancialTable(root, 'Historie uplatnění', redemptions, [
         ['redeemedAt', 'Datum uplatnění'], ['voucherCode', 'Kód poukazu'],
         ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['amountCzk', 'Uplatněná hodnota'],
+        ['bonusCzk', 'Bonus'], ['consumptionCzk', 'Čerpáno'], ['remainingCreditCzk', 'Zbývá včetně rezervací'],
+        ['reservedCreditCzk', 'Z toho rezervováno'], ['transactionId', 'ID transakce'],
       ]);
     } else if (ownerFinancialView === 'payments') {
       ownerFinancialRows = [...data.payments, ...data.discrepancies.map((row) => ({
-        ...row, recordType: 'discrepancy', description: row.description,
+        ...row, recordType: 'discrepancy', description: row.description, receivedCzk: null, refundedCzk: null,
       }))];
       appendFinancialTable(root, 'Platby a refundace', data.payments, [
         ['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
@@ -2263,11 +2649,16 @@ async function loadOwnerFinancialDetail() {
         ['description', 'Popis'], ['amountCzk', 'Částka'], ['status', 'Stav'],
       ]);
     } else {
-      ownerFinancialRows = data.transactions;
-      appendFinancialTable(root, 'Historie peněženek', data.transactions, [
+      const transactions = ownerFinancialSelection?.view === 'transactions'
+        ? exactWalletTransactions(data.transactions, ownerFinancialSelection.id) : data.transactions;
+      if (transactions === null) throw new Error('Nedostupné: historii nelze jednoznačně přiřadit podle telefonu.');
+      ownerFinancialRows = transactions;
+      appendFinancialTable(root, 'Historie peněženek', transactions, [
         ['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
         ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka'],
         ['state', 'Stav'], ['type', 'Typ'], ['reason', 'Důvod'], ['externalReference', 'Reference'],
+        ['cancelledAt', 'Zrušeno'], ['cancelledBy', 'Zrušil'], ['cancellationReason', 'Důvod zrušení'],
+        ['refundCancellation', 'Zrušení žádosti'],
       ], 'Zatím nejsou žádné zaúčtované pohyby. Čekající platby najdete v záložce Platby a do historie peněženek se připíšou až po ověření.');
     }
     message('owner-financial-status');
@@ -2278,19 +2669,27 @@ async function loadOwnerFinancialDetail() {
 
 function exportOwnerFinancialCsv() {
   const columns = ownerFinancialView === 'wallets'
-    ? [['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['balanceCzk', 'Zůstatek Kč'],
+    ? [['customerName', 'Zákazník'], ['customerPhone', 'Telefon'], ['customerEmail', 'E-mail'],
+      ['totalPaidTopupCzk', 'Prokazatelně připsaná peněžní dobití před vratkami Kč'], ['rideCreditConsumedCzk', 'Úhrady jízd ze všech složek Kč'],
+      ['voucherRideConsumedCzk', 'Úhrady jízd z poukazové složky Kč'], ['voucherUnattributedConsumptionCzk', 'Z toho bez doloženého poukazu Kč'],
+      ['paidCzk', 'Zaplacený kredit Kč'], ['bonusCzk', 'Bonusový kredit Kč'], ['voucherCzk', 'Poukazový kredit Kč'],
+      ['voucherRedemptionCount', 'Počet uplatněných poukazů'],
+      ['voucherPaidCreditedCzk', 'Ze zaplacených poukazů připsáno Kč'],
+      ['voucherBonusCreditedCzk', 'Bonus z poukazů připsán Kč'],
+      ['voucherFreeCreditedCzk', 'Z bezplatných poukazů připsáno Kč'],
+      ['voucherUnknownCreditedCzk', 'Z poukazů s neověřeným původem připsáno Kč'],
+      ['customerVoucher_count', 'Počet propojených poukazů'], ['customerVoucher_nominalCzk', 'Nominální hodnota Kč'],
+      ['customerVoucher_creditedCzk', 'Připsáno z poukazů včetně bonusů Kč'], ['customerVoucher_consumptionCzk', 'Čerpáno z poukazů Kč'],
+      ['customerVoucher_remainingCreditCzk', 'Zbývá z poukazů včetně rezervací Kč'], ['customerVoucher_bonusCzk', 'Bonusy z poukazů Kč'],
+      ['voucherTrackedConsumptionCzk', 'Čerpáno ze sledovaných poukazů Kč'], ['voucherTrackedRemainingCzk', 'Zbývá ze sledovaných včetně rezervací Kč'],
+      ['voucherUnattributedBalanceCzk', 'Historický nepřiřazený zůstatek Kč'],
+      ['voucherPaidRemainingCzk', 'Zbývá z placených Kč'], ['voucherFreeRemainingCzk', 'Zbývá z bezplatných Kč'],
+      ['voucherBonusRemainingCzk', 'Zbývá bonus Kč'], ['voucherUnknownRemainingCzk', 'Zbývá neověřený původ Kč'],
+      ['balanceCzk', 'Zůstatek Kč'], ['lastTopupAt', 'Poslední dobití'], ['expiresAt', 'Platnost do'],
+      ['walletStatusLabel', 'Stav'], ['expiredPaidCzk', 'Expirovaný zaplacený kredit Kč'],
       ['reservedCzk', 'Rezervováno Kč'], ['availableCzk', 'Dostupné Kč'], ['positive', 'Kladný zůstatek']]
     : ownerFinancialView === 'vouchers'
-      ? [['createdAt', 'Vytvořeno'], ['purchasedAt', 'Zakoupeno'], ['sourceLabel', 'Původ'], ['code', 'Kód'], ['paidCzk', 'Zaplaceno Kč'],
-        ['bonusCzk', 'Bonus Kč'], ['valueCzk', 'Původní hodnota Kč'], ['remainingCzk', 'Zbývající kredit Kč'],
-        ['expiresAt', 'Platnost do'], ['voucherStateLabel', 'Stav poukazu'],
-        ['paymentStatusLabel', 'Stav platby'], ['purchaserEmail', 'E-mail kupujícího'],
-        ['recipientEmail', 'E-mail příjemce (pokud zadán)'], ['recipientName', 'Obdarovaný'], ['recipientMessage', 'Věnování'],
-        ['deliveryStatusLabel', 'Stav odeslání'], ['providerDeliveryStatusLabel', 'Potvrzení doručení'],
-        ['deliveryAttempts', 'Počet pokusů'], ['deliveryError', 'Chyba odeslání'],
-        ['recordType', 'Typ záznamu'],
-        ['redeemedAt', 'Uplatněno'], ['voucherCode', 'Kód poukazu'], ['customerName', 'Zákazník'],
-        ['customerPhone', 'Telefon'], ['amountCzk', 'Částka Kč']]
+      ? voucherCsvColumns
       : ownerFinancialView === 'payments'
         ? [['eventDate', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
           ['orderNumber', 'Číslo platby'], ['recordType', 'Typ'], ['paymentMethod', 'Způsob'], ['amountCzk', 'Částka Kč'],
@@ -2300,13 +2699,7 @@ function exportOwnerFinancialCsv() {
         : [['createdAt', 'Datum'], ['customerName', 'Zákazník'], ['customerPhone', 'Telefon'],
           ['direction', 'Pohyb'], ['component', 'Složka'], ['amountCzk', 'Částka Kč'],
           ['state', 'Stav'], ['type', 'Typ'], ['reason', 'Důvod'], ['externalReference', 'Reference']];
-  const escape = (value) => {
-    let text = value === null || value === undefined ? '' : String(value);
-    if (/^\s*[=+\-@]/.test(text)) text = `'${text}`;
-    return `"${text.replace(/"/g, '""')}"`;
-  };
-  const csv = [columns.map(([, label]) => escape(label)).join(','),
-    ...ownerFinancialRows.map((row) => columns.map(([key]) => escape(row[key])).join(','))].join('\r\n');
+  const csv = csvText(columns, ownerFinancialRows);
   const blob = new Blob(['\uFEFF', csv], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
@@ -2471,7 +2864,75 @@ byId('owner-discount-form').addEventListener('submit', (event) => {
     }
   });
 });
-byId('owner-promo-vouchers-form').addEventListener('submit', (event) => {
+const promotionalForm = byId('owner-promo-vouchers-form');
+const voucherPreview = byId('owner-voucher-preview');
+const voucherPreviewLink = byId('owner-voucher-preview-link');
+const voucherPreviewStatus = byId('owner-voucher-preview-status');
+let voucherPreviewTimer;
+let voucherPreviewRequest;
+let voucherPreviewUrl;
+let voucherPreviewVersion = 0;
+function setDefaultPromotionalExpiry() {
+  const now = new Date();
+  const day = Math.min(now.getDate(), new Date(now.getFullYear() + 1, now.getMonth() + 1, 0).getDate());
+  const expiry = new Date(now.getFullYear() + 1, now.getMonth(), day, now.getHours(), now.getMinutes());
+  const pad = (value) => String(value).padStart(2, '0');
+  promotionalForm.elements.expiresAt.value = `${expiry.getFullYear()}-${pad(expiry.getMonth() + 1)}-${pad(expiry.getDate())}T${pad(expiry.getHours())}:${pad(expiry.getMinutes())}`;
+}
+setDefaultPromotionalExpiry();
+function updatePromotionalPreview() {
+  const version = ++voucherPreviewVersion;
+  clearTimeout(voucherPreviewTimer);
+  voucherPreviewRequest?.abort();
+  if (voucherPreviewUrl) URL.revokeObjectURL(voucherPreviewUrl);
+  voucherPreviewUrl = null;
+  voucherPreview.hidden = true;
+  voucherPreview.removeAttribute('src');
+  voucherPreviewLink.hidden = true;
+  voucherPreviewLink.removeAttribute('href');
+  const data = new FormData(promotionalForm);
+  const valueCzk = Number(data.get('valueCzk'));
+  const expiresAt = localDateTimeIso(data.get('expiresAt'));
+  if (!Number.isSafeInteger(valueCzk) || valueCzk < 1 || valueCzk > 50000
+      || !expiresAt || Date.parse(expiresAt) <= Date.now()) {
+    voucherPreviewStatus.textContent = 'Pro náhled zadejte hodnotu a budoucí platnost poukazu.';
+    return;
+  }
+  voucherPreviewStatus.textContent = 'Připravuji náhled s neplatným ukázkovým kódem…';
+  voucherPreviewTimer = setTimeout(async () => {
+    voucherPreviewRequest = new AbortController();
+    try {
+      const response = await fetch('/api/dispatch-staff/financial/vouchers/promotional/preview/pdf', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          valueCzk, expiresAt,
+          recipientName: String(data.get('recipientName') ?? ''),
+          recipientMessage: String(data.get('recipientMessage') ?? ''),
+        }),
+        signal: voucherPreviewRequest.signal,
+      });
+      if (!response.ok) {
+        const detail = await response.json();
+        throw new Error(detail.error || 'Náhled se nepodařilo načíst.');
+      }
+      const blob = await response.blob();
+      if (version !== voucherPreviewVersion) return;
+      voucherPreviewUrl = URL.createObjectURL(blob);
+      voucherPreview.src = `${voucherPreviewUrl}#toolbar=0&navpanes=0&view=Fit`;
+      voucherPreviewLink.href = voucherPreviewUrl;
+      voucherPreviewLink.hidden = false;
+      voucherPreview.hidden = false;
+      voucherPreviewStatus.textContent = 'Náhled obsahuje neplatný ukázkový kód.';
+    } catch (error) {
+      if (error.name !== 'AbortError' && version === voucherPreviewVersion) {
+        voucherPreviewStatus.textContent = error.message || 'Náhled se nepodařilo načíst.';
+      }
+    }
+  }, 400);
+}
+promotionalForm.addEventListener('input', updatePromotionalPreview);
+promotionalForm.addEventListener('submit', (event) => {
   event.preventDefault();
   const form = event.currentTarget;
   const data = new FormData(form);
@@ -2481,11 +2942,27 @@ byId('owner-promo-vouchers-form').addEventListener('submit', (event) => {
     count: Number(data.get('count')),
     expiresAt,
     series: String(data.get('series') ?? '').trim(),
+    purpose: String(data.get('purpose') ?? '').trim(),
+    recipientName: String(data.get('recipientName') ?? '').trim(),
+    recipientMessage: String(data.get('recipientMessage') ?? '').trim(),
   };
   void withButton(form.querySelector('[type="submit"]'), async () => {
     try {
       const result = await api('dispatch-staff/financial/vouchers/promotional', 'POST', body);
       form.reset();
+      setDefaultPromotionalExpiry();
+      updatePromotionalPreview();
+      const downloads = byId('owner-created-vouchers');
+      downloads.replaceChildren();
+      for (const voucher of result.vouchers) {
+        const link = document.createElement('a');
+        link.textContent = `Stáhnout poukázku PDF – ${voucher.code}`;
+        link.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/pdf`;
+        link.download = `poukaz-${voucher.code}.pdf`;
+        const paragraph = document.createElement('p');
+        paragraph.append(link);
+        downloads.append(paragraph);
+      }
       await loadOwnerPromotionalVouchers();
       message('owner-vouchers-status', `Vytvořeno ${result.vouchers.length} poukazů ze série „${result.series}“.`);
     } catch (error) {
@@ -2498,14 +2975,17 @@ byId('refresh-owner-financial').addEventListener('click', () => withButton(byId(
 }));
 byId('owner-financial-filters').addEventListener('submit', (event) => {
   event.preventDefault();
+  ownerFinancialSelection = null;
   void loadOwnerFinancialDetail();
 });
 for (const tab of document.querySelectorAll('[data-financial-view]')) {
   tab.addEventListener('click', () => {
     ownerFinancialView = tab.dataset.financialView;
+    ownerFinancialSelection = null;
     for (const candidate of document.querySelectorAll('[data-financial-view]')) {
       candidate.setAttribute('aria-pressed', String(candidate === tab));
     }
+    byId('owner-wallet-status-filter-label').hidden = ownerFinancialView !== 'wallets';
     void loadOwnerFinancialDetail();
   });
 }
@@ -2580,6 +3060,9 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('owner-vouchers-list').replaceChildren();
   byId('owner-discount-form').reset();
   byId('owner-promo-vouchers-form').reset();
+  setDefaultPromotionalExpiry();
+  updatePromotionalPreview();
+  byId('owner-created-vouchers').replaceChildren();
   byId('owner-discount-cancel').hidden = true;
   message('owner-discounts-status');
   message('owner-vouchers-status');
