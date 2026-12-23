@@ -318,6 +318,17 @@ test('public dispatcher assets expose area names but not precise base addresses'
   assert.doesNotMatch(script, /Masarykovo náměstí 7|Pohoří 235/);
 });
 
+test('owner workspace retains the previous terms PDF without inventing publication dates', async (t) => {
+  const { request } = await listen(t);
+  const html = await (await request('/')).text();
+  assert.match(html, /Archiv obchodních podmínek/);
+  assert.match(html, /Začátek i konec zveřejnění: nezjištěno/);
+  const pdf = await request('/vop-predchozi.pdf');
+  assert.equal(pdf.status, 200);
+  assert.match(pdf.headers.get('content-type'), /application\/pdf/);
+  assert.equal(Buffer.from(await pdf.arrayBuffer()).subarray(0, 5).toString(), '%PDF-');
+});
+
 test('owner can add future shifts for active drivers but drivers cannot use owner shift assignment', async (t) => {
   const { request, login, ownerShift } = await listen(t);
   const owner = await login('owner');

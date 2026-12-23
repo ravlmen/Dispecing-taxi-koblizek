@@ -22,9 +22,10 @@ const assets = new Map([
   ['/dispatch-bases.js', ['dispatch-bases.js', 'text/javascript']],
   ['/styles.css', ['styles.css', 'text/css']],
   ['/dispatch.webmanifest', ['dispatch.webmanifest', 'application/manifest+json']],
+  ['/vop-predchozi.pdf', ['vop-predchozi.pdf', 'application/pdf']],
   ...[48, 192, 512].map((size) => [`/dispatch-icon-${size}.png`, [`dispatch-icon-${size}.png`, 'image/png']]),
 ].map(([path, [file, type]]) => [path, {
-  type: type.startsWith('image/') ? type : `${type}; charset=utf-8`,
+  type: type.startsWith('image/') || type === 'application/pdf' ? type : `${type}; charset=utf-8`,
   data: readFileSync(new URL(`../public/${file}`, import.meta.url)),
 }]));
 
