@@ -4,6 +4,7 @@ import { addressCoordinates, bindAddressAutocomplete } from './address-autocompl
 import { dispatchBases } from './dispatch-bases.js';
 import { filterWalletsByStatus, summarizeWallets, walletDisplayValue, walletStatusLabel } from './wallets.js';
 import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary, exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher, summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherRedemptions, voucherStateLabel } from './finance-vouchers.js';
+import { downloadVoucherJpeg } from './voucher-image.js';
 
 const byId = (id) => document.getElementById(id);
 for (const input of document.querySelectorAll('input[name="pickup"], input[name="destination"]')) {
@@ -1621,6 +1622,25 @@ function showError(id, error) {
   message(id, error.message, true);
 }
 
+function voucherJpegButton(voucher, statusId) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'secondary';
+  button.textContent = 'Stáhnout JPG';
+  button.title = 'Obrázek obsahuje celý kód poukazu; zveřejněním umožníte jeho uplatnění.';
+  button.addEventListener('click', () => void withButton(button, async () => {
+    message(statusId, 'Připravuji JPG poukazu…');
+    try {
+      await downloadVoucherJpeg(voucher);
+      message(statusId, 'JPG je připraven. Pozor: zveřejněním kódu umožníte komukoli poukaz uplatnit.');
+    } catch (error) {
+      console.error('JPG poukazu se nepodařilo vytvořit:', error);
+      message(statusId, `JPG poukazu se nepodařilo vytvořit: ${error.message}`, true);
+    }
+  }));
+  return button;
+}
+
 let priorityDrivers = [];
 let prioritySaving = false;
 let priorityDirty = false;
@@ -1862,7 +1882,8 @@ async function loadOwnerPromotionalVouchers() {
       documentLink.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/receipt/pdf`;
       documentLink.target = '_blank';
       documentLink.rel = 'noopener';
-      actions.append(pdf, document.createTextNode(' · '), download, document.createTextNode(' · '), documentLink,
+      actions.append(pdf, document.createTextNode(' · '), download, document.createTextNode(' · '),
+        voucherJpegButton(voucher, 'owner-vouchers-status'), document.createTextNode(' · '), documentLink,
         voucherActionButtons(voucher, 'owner-vouchers-status', loadOwnerPromotionalVouchers));
       if (voucher.state === 'active') {
         const deactivate = document.createElement('button');
@@ -2238,7 +2259,8 @@ function appendFinancialTable(root, title, rows, columns, emptyMessage = null) {
           link.textContent = 'Stáhnout doklad';
           link.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(row.id)}/receipt/pdf`;
           link.download = '';
-          cell.append(preview, document.createTextNode(' · '), voucherLink, document.createTextNode(' · '), link);
+          cell.append(preview, document.createTextNode(' · '), voucherLink, document.createTextNode(' · '),
+            voucherJpegButton(row, 'owner-financial-status'), document.createTextNode(' · '), link);
         } else {
           cell.textContent = '—';
         }
@@ -2960,7 +2982,7 @@ promotionalForm.addEventListener('submit', (event) => {
         link.href = `/api/dispatch-staff/financial/vouchers/${encodeURIComponent(voucher.id)}/pdf`;
         link.download = `poukaz-${voucher.code}.pdf`;
         const paragraph = document.createElement('p');
-        paragraph.append(link);
+        paragraph.append(link, document.createTextNode(' · '), voucherJpegButton(voucher, 'owner-vouchers-status'));
         downloads.append(paragraph);
       }
       await loadOwnerPromotionalVouchers();

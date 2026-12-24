@@ -18,6 +18,7 @@ const assets = new Map([
   ['/app.js', ['app.js', 'text/javascript']],
   ['/wallets.js', ['wallets.js', 'text/javascript']],
   ['/finance-vouchers.js', ['finance-vouchers.js', 'text/javascript']],
+  ['/voucher-image.js', ['voucher-image.js', 'text/javascript']],
   ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
   ['/address-autocomplete.js', ['address-autocomplete.js', 'text/javascript']],
@@ -30,6 +31,13 @@ const assets = new Map([
   type: type.startsWith('image/') || type === 'application/pdf' ? type : `${type}; charset=utf-8`,
   data: readFileSync(new URL(`../public/${file}`, import.meta.url)),
 }]));
+
+for (const name of ['pdf.min.mjs', 'pdf.worker.min.mjs']) {
+  assets.set(`/vendor/pdfjs/${name}`, {
+    type: 'text/javascript; charset=utf-8',
+    data: readFileSync(new URL(`../node_modules/pdfjs-dist/build/${name}`, import.meta.url)),
+  });
+}
 
 const dispatchHead = assets.get('/').data.toString('utf8').match(/^  (?:<title>|<meta name="theme-color"|<link rel="(?:icon|apple-touch-icon|manifest)").+$/gm).join('\n');
 

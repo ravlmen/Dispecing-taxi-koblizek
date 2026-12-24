@@ -1,10 +1,11 @@
 # Taxi dispečink
 
-Zkušební web pro objednávání jízd a plánování směn. Používá **Node.js 24** a vestavěné SQLite, takže není potřeba instalovat balíčky ani spouštět databázový server.
+Zkušební web pro objednávání jízd a plánování směn. Používá **Node.js 24** a vestavěné SQLite, takže není potřeba spouštět databázový server.
 
 ## Spuštění ve Windows
 
 ```powershell
+npm.cmd ci
 npm.cmd start
 ```
 
@@ -123,6 +124,8 @@ Dispečink má vlastní ikonu v záložce i pro zástupce na ploše. Na telefonu
 V účtu **Majitel** otevřete **Finanční přehled**. Souhrn a podsekce **Peněženky**, **Poukazy**, **Platby** a **Transakce** načítají aktuální záznamy z databáze hlavní aplikace. Filtry umožňují omezit období, zákazníka, typ a stav; aktuální přehled lze stáhnout jako CSV. Peněženkové zůstatky, rezervace a spotřebovaný kredit se zobrazují odděleně od skutečně přijatých hotovostních a kartových plateb a od dosud neuplatněných poukazů. Ve stejné sekci lze upravovat částky nabízené jako předvolby nákupu poukazů; web a zákaznická aplikace je načítají z hlavní aplikace.
 
 Přehled poukazů filtruje načtený úplný seznam podle data vystavení (`issuedAt`, případně `purchasedAt`, nakonec `createdAt`), zvlášť podle data uplatnění, typu, stavu a kódu či údajů osob. Filtr uplatnění vybírá poukazy s alespoň jedním odpovídajícím uplatněním; jejich historie a export pak obsahují všechna jejich uplatnění. Souhrn vychází z takto vybraných záznamů, nezahrnuje čekající nákupy a při neúplných nebo nejednoznačných údajích uvádí „Nedostupné“. Neověřená vydaná placená položka znamená nedostupný počet prodaných, ne odhad prodeje podle `paymentId`. Stav „Uplatněný“ neznamená vyčerpaný kredit. Hlavní souhrn nad záložkami je celkový, nikoli filtrovaný. Údaje o připsání jsou historické pohyby, nikoli aktuální zůstatky. Zůstatky kreditu u poukazů a jejich rozpad zahrnují rezervace; jednotlivé rezervace včetně uvolněných jsou v detailu poukazu.
+
+U dostupného PDF poukazu lze opakovaně stáhnout také **JPG**. Obrázek vzniká v prohlížeči ze stejného PDF a nevytváří další poukaz. Obsahuje celý platný kód a QR kód: zveřejnění na sociálních sítích může komukoli umožnit poukaz uplatnit.
 
 CSV jsou samostatné výpisy aktuální záložky. Zdrojem skutečných plateb a refundací je záložka **Platby**. CSV poukazů navíc uvádí `confirmedPaidCzk`, `bonusCzk`, `paymentId` a storno/refundační údaje **jen na řádku `voucher`**. Potvrzená platba je odkazem na stejnou platbu v Platbách, nikoli další příjem. Důvod, datum a stav požadované refundace se přebírají z `metadata.cancellation`; `manual_required` a `refundAmountCzk` označují samostatně požadované vrácení, nikoli uskutečněnou refundaci. CSV má oddělené řádky `voucher`, `redemption` a `allocation`; čerpání, zůstatek a rezervace na `voucher` jsou souhrn, na `redemption` detail a nesmějí se sčítat mezi typy. Částka rezervace je podklad detailu čerpání, nikoli další čerpání nebo příjem. Prázdné pole znamená nedostupný nebo pro typ řádku nepoužitelný údaj, nikoliv nulu. Posouzení účetního a daňového zařazení zůstává na účetní.
 

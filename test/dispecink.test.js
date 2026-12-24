@@ -765,6 +765,11 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(financeModule.status, 200);
   assert.match(financeModule.headers.get('content-type'), /text\/javascript/);
   assert.match(await financeModule.text(), /export function voucherExportRows/);
+  for (const path of ['/voucher-image.js', '/vendor/pdfjs/pdf.min.mjs', '/vendor/pdfjs/pdf.worker.min.mjs']) {
+    const asset = await request(path);
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get('content-type'), /text\/javascript/);
+  }
   assert.equal((await request('/api/financial-summary')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/settings')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/wallets')).status, 401);
