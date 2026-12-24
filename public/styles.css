@@ -199,6 +199,8 @@ button.secondary { background: var(--dispatch-surface); border-color: #96999d; }
 .financial-detail-table th, .financial-detail-table td { padding: .55rem .7rem; border: 1px solid var(--dispatch-border); text-align: start; vertical-align: top; }
 .financial-detail-table th { background: var(--dispatch-surface); }
 .financial-detail-table td { overflow-wrap: anywhere; }
+#owner-voucher-overview table { min-width: 32rem; }
+#owner-voucher-overview th, #owner-voucher-overview td { white-space: nowrap; overflow-wrap: normal; }
 .financial-refund-tools { margin-top: 1.5rem; padding-top: 1rem; border-top: 1px solid var(--dispatch-border); }
 .financial-refund-tools form { margin: .75rem 0; }
 .owner-workspace-card {

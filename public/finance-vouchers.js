@@ -6,6 +6,25 @@ export function voucherRedemptions(voucher) {
     ? voucher.redemptions : null;
 }
 
+export function voucherOverviewRows(vouchers) {
+  const dateFormat = new Intl.DateTimeFormat('cs-CZ', {
+    timeZone: 'Europe/Prague', day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit',
+  });
+  return vouchers.map((voucher) => {
+    const redemptions = voucherRedemptions(voucher);
+    const credited = redemptions?.some((entry) => typeof entry.transactionId === 'string' && entry.transactionId.trim());
+    const knownEmpty = redemptions?.length === 0 && !voucher.redeemedAt
+      && ['pending', 'active', 'expired', 'cancelled', 'refunded'].includes(voucher.state);
+    const issued = typeof voucher.issuedAt === 'string' && Number.isFinite(Date.parse(voucher.issuedAt))
+      ? dateFormat.format(new Date(voucher.issuedAt)) : voucher.state === 'pending' ? 'Nevydáno' : 'Nedostupné';
+    return {
+      code: voucher.code,
+      issued,
+      redeemedAsCredit: credited ? 'Ano' : knownEmpty ? 'Ne' : 'Nedostupné',
+    };
+  });
+}
+
 export function voucherType(voucher) {
   if (voucher.metadata?.source === 'promotional') return 'voucher_free';
   if (voucher.paymentId) return 'voucher_paid';

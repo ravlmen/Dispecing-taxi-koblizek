@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary,
   exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher,
-  summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherRedemptions, voucherStateLabel } from '../public/finance-vouchers.js';
+  summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherOverviewRows, voucherRedemptions, voucherStateLabel } from '../public/finance-vouchers.js';
 import { walletDisplayValue } from '../public/wallets.js';
 
 const vouchers = [
@@ -17,6 +17,26 @@ const vouchers = [
   { id: 'v2', code: 'FREE', state: 'active', createdAt: '2026-01-05T10:00:00Z',
     metadata: { source: 'promotional' }, valueCzk: 500, remainingCzk: 500, redemptions: [] },
 ];
+
+test('simple overview keeps one row per voucher and distinguishes credited from unknown history', () => {
+  const rows = voucherOverviewRows([
+    { ...vouchers[0], issuedAt: '2026-01-01T23:30:00Z' },
+    { ...vouchers[1], issuedAt: '2026-01-05T10:00:00Z' },
+    { code: 'PENDING', state: 'pending', issuedAt: null, redemptions: [] },
+    { code: 'LEGACY', state: 'redeemed', issuedAt: null, redemptions: [] },
+    { code: 'MISSING', state: 'active', issuedAt: 'invalid', redemptions: null },
+    { code: 'INCOMPLETE', state: 'active', redemptions: [{}] },
+    { code: 'CONFLICT', state: 'active', redeemedAt: '2026-02-01T00:00:00Z', redemptions: [] },
+  ]);
+  assert.equal(rows.length, 7);
+  assert.deepEqual(rows[0], { code: 'ABC', issued: '2. 1. 2026 00:30', redeemedAsCredit: 'Ano' });
+  assert.equal(rows[1].redeemedAsCredit, 'Ne');
+  assert.deepEqual(rows[2], { code: 'PENDING', issued: 'Nevydáno', redeemedAsCredit: 'Ne' });
+  for (const row of rows.slice(3)) {
+    assert.equal(row.redeemedAsCredit, 'Nedostupné');
+    assert.equal(row.issued, 'Nedostupné');
+  }
+});
 
 test('voucher summary distinguishes real payments, free issues and redemption', () => {
   const summary = summarizeVouchers(vouchers);

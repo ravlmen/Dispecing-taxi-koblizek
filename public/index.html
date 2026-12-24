@@ -230,6 +230,9 @@
         </section>
         <section id="owner-vouchers-panel" class="owner-workspace-card" aria-labelledby="owner-vouchers-title" hidden>
           <div class="account"><h2 id="owner-vouchers-title">Dárkové poukazy</h2><button type="button" class="secondary" id="refresh-owner-vouchers">Obnovit</button></div>
+          <h3>Přehled všech poukazů</h3>
+          <div id="owner-voucher-overview" class="financial-detail-table" aria-live="polite"></div>
+          <h3>Vytvoření propagačních poukazů</h3>
           <form id="owner-promo-vouchers-form" class="day-availability">
             <label>Hodnota jednoho poukazu Kč <input name="valueCzk" type="number" min="1" max="50000" required></label>
             <label>Počet kusů (maximálně 500 v jedné sérii) <input name="count" type="number" min="1" max="500" value="1" required></label>

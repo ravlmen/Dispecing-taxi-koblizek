@@ -3,7 +3,7 @@ import { createShiftCalendar } from './shift-calendar.js';
 import { addressCoordinates, bindAddressAutocomplete } from './address-autocomplete.js';
 import { dispatchBases } from './dispatch-bases.js';
 import { filterWalletsByStatus, summarizeWallets, walletDisplayValue, walletStatusLabel } from './wallets.js';
-import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary, exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher, summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherRedemptions, voucherStateLabel } from './finance-vouchers.js';
+import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary, exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher, summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherOverviewRows, voucherRedemptions, voucherStateLabel } from './finance-vouchers.js';
 import { downloadVoucherJpeg } from './voucher-image.js';
 
 const byId = (id) => document.getElementById(id);
@@ -1835,16 +1835,26 @@ async function loadOwnerDiscounts() {
 async function loadOwnerPromotionalVouchers() {
   const version = accountVersion;
   const root = byId('owner-vouchers-list');
+  const overview = byId('owner-voucher-overview');
   root.textContent = 'Načítám poukazy…';
+  overview.textContent = 'Načítám poukazy…';
   try {
     const { vouchers } = await api('dispatch-staff/financial/vouchers');
     if (version !== accountVersion || user?.role !== 'owner') return;
+    if (!Array.isArray(vouchers) || vouchers.some((voucher) => !voucher || typeof voucher !== 'object' || Array.isArray(voucher))) {
+      throw new Error('Seznam poukazů má neplatný formát.');
+    }
+    overview.replaceChildren();
+    appendFinancialTable(overview, null, voucherOverviewRows(vouchers), [
+      ['code', 'Číslo poukazu'], ['issued', 'Vydáno'], ['redeemedAsCredit', 'Uplatněno jako kredit'],
+    ], 'Zatím nejsou evidovány žádné poukazy.');
     const promotional = vouchers.filter((voucher) => voucher.metadata?.source === 'promotional');
     root.replaceChildren();
     if (!promotional.length) {
       const empty = document.createElement('p');
       empty.textContent = 'Zatím nejsou vytvořené žádné propagační poukazy.';
       root.append(empty);
+      message('owner-vouchers-status');
       return;
     }
     const table = document.createElement('table');
@@ -1915,6 +1925,10 @@ async function loadOwnerPromotionalVouchers() {
     }
     message('owner-vouchers-status');
   } catch (error) {
+    if (version === accountVersion && user?.role === 'owner') {
+      overview.textContent = 'Přehled poukazů se nepodařilo načíst.';
+      root.textContent = 'Propagační poukazy se nepodařilo načíst.';
+    }
     accountError('owner-vouchers-status', error, version);
   }
 }
@@ -3080,6 +3094,7 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   byId('owner-shift-requests').replaceChildren();
   byId('owner-discounts-list').replaceChildren();
   byId('owner-vouchers-list').replaceChildren();
+  byId('owner-voucher-overview').replaceChildren();
   byId('owner-discount-form').reset();
   byId('owner-promo-vouchers-form').reset();
   setDefaultPromotionalExpiry();
