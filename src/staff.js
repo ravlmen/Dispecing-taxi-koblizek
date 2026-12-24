@@ -14,6 +14,10 @@ const internalRoutes = new Set([
   'GET /api/dispatch-staff/financial/vouchers',
   'GET /api/dispatch-staff/financial/payments',
   'GET /api/dispatch-staff/financial/transactions',
+  'GET /api/dispatch-staff/financial/driver-revenues',
+  'GET /api/dispatch-staff/financial/driver-revenues/pdf',
+  'POST /api/dispatch-staff/financial/driver-revenues/cash-handover',
+  'PUT /api/dispatch-staff/financial/driver-revenues/:id/settings',
   'GET /api/dispatch-staff/financial/topups/:id/receipt/pdf',
   'POST /api/dispatch-staff/financial/wallet-refunds',
   'POST /api/dispatch-staff/financial/wallet-refunds/complete',
@@ -46,6 +50,10 @@ const discountOrVoucherRoute = (method, path) =>
   || (method === 'GET' && /^\/api\/dispatch-staff\/financial\/topups\/[^/]+\/receipt\/pdf$/.test(path));
 const financialPaymentRoute = (method, path) =>
   method === 'POST' && /^\/api\/dispatch-staff\/financial\/payments\/\d{1,15}\/reconcile$/.test(path);
+const financialDriverRevenueRoute = (method, path) =>
+  (method === 'GET' && /^\/api\/dispatch-staff\/financial\/driver-revenues(?:\/pdf)?$/.test(path))
+  || (method === 'POST' && path === '/api/dispatch-staff/financial/driver-revenues/cash-handover')
+  || (method === 'PUT' && /^\/api\/dispatch-staff\/financial\/driver-revenues\/[^/]+\/settings$/.test(path));
 const financialVoucherDeliveryRoute = (method, path) =>
   (method === 'PUT' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:email|delivery-recipient)$/.test(path))
   || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:resend|send|cancel)$/.test(path));
@@ -60,6 +68,7 @@ export function createStaffClient(base, key) {
   const matches = (method, path) => staffRoutes.test(`${method} ${path}`)
     || discountOrVoucherRoute(method, path)
     || financialPaymentRoute(method, path)
+    || financialDriverRevenueRoute(method, path)
     || financialVoucherDeliveryRoute(method, path)
     || financialRoutes.has(`${method} ${path}`)
     || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));

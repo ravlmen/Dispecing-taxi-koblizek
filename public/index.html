@@ -72,6 +72,7 @@
         <div class="owner-workspace-nav driver-workspace-nav" role="group" aria-label="Řidičský dispečink">
           <button type="button" id="driver-rides-tab" aria-controls="driver-rides-panel" aria-pressed="true"><strong>Přehled jízd v kalendáři</strong><small>Rezervace a telefonické objednávky</small></button>
           <button type="button" id="driver-shifts-tab" aria-controls="driver-shifts-panel" aria-pressed="false"><strong>Zadávání směn</strong><small>Dostupnost a správa vlastních směn</small></button>
+            <button type="button" id="driver-revenues-tab" aria-controls="driver-revenues-panel" aria-pressed="false"><strong>Moje tržby</strong><small>Pouze moje dokončené jízdy a hotovost</small></button>
         </div>
         <h2 id="driver-calendar-heading">Přehled jízd v kalendáři</h2>
         <p>V měsíci rychle uvidíte dny se svou směnou a v přehledu jízd také počty rezervací. Kliknutím na den otevřete podrobnosti. Dostupnost upravíte v záložce Zadávání směn. Časy zadávejte v českém časovém pásmu.</p>
@@ -192,6 +193,27 @@
         <h3>Žádosti ve vybraný den</h3>
         <ul id="shift-request-list" class="shift-list"></ul>
         </section>
+        <section id="driver-revenues-panel" class="owner-workspace-card" aria-labelledby="driver-revenues-title" hidden>
+          <div class="account"><h2 id="driver-revenues-title">Moje tržby</h2><button type="button" class="secondary" id="refresh-driver-revenues">Obnovit</button></div>
+          <form id="driver-revenues-filters" class="day-availability">
+            <label>Období
+              <select name="preset">
+                <option value="day">Dnes</option>
+                <option value="week">Týden</option>
+                <option value="month" selected>Měsíc</option>
+                <option value="custom">Vlastní období</option>
+              </select>
+            </label>
+            <label>Od <input type="datetime-local" name="from"></label>
+            <label>Do <input type="datetime-local" name="to"></label>
+            <button type="submit">Zobrazit</button>
+            <button type="button" class="secondary" id="driver-revenues-csv">Export CSV</button>
+            <button type="button" class="secondary" id="driver-revenues-pdf">Export PDF</button>
+          </form>
+          <p id="driver-revenues-status" class="message" role="status"></p>
+          <div id="driver-revenues-summary"></div>
+          <div id="driver-revenues-rides" class="financial-detail-table"></div>
+        </section>
       </div>
 
       <div id="owner" hidden>
@@ -201,6 +223,7 @@
           <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
           <button type="button" id="owner-assignments-tab" aria-controls="owner-assignments-panel" aria-pressed="false"><strong>Přidělení aut</strong><small>Všichni zaměstnanci a auta najednou</small></button>
           <button type="button" id="owner-financial-tab" aria-controls="owner-financial-panel" aria-pressed="false"><strong>Finanční přehled</strong><small>Tržby jízd, peněženky, poukazy a slevy</small></button>
+          <button type="button" id="owner-revenues-tab" aria-controls="owner-revenues-panel" aria-pressed="false"><strong>Tržby řidičů</strong><small>Výkon, platby, storna a hotovost k vyúčtování</small></button>
           <button type="button" id="owner-discounts-tab" aria-controls="owner-discounts-panel" aria-pressed="false"><strong>Slevové akce a kupóny</strong><small>Vytváření a správu marketingových slev</small></button>
           <button type="button" id="owner-vouchers-tab" aria-controls="owner-vouchers-panel" aria-pressed="false"><strong>Dárkové poukazy</strong><small>Ruční generování sérií poukazů</small></button>
           <div id="managed-staff" hidden>
@@ -209,6 +232,64 @@
             <a href="/sprava-tymu#oblasti"><strong>Oblasti</strong><small>Mapa a hranice</small></a>
           </div>
         </nav>
+        <section id="owner-revenues-panel" class="owner-workspace-card" aria-labelledby="owner-revenues-title" hidden>
+          <div class="account"><h2 id="owner-revenues-title">Tržby řidičů</h2><button type="button" class="secondary" id="refresh-owner-revenues">Obnovit</button></div>
+          <form id="owner-revenues-filters" class="day-availability">
+            <label>Řidič
+              <select name="driver"><option value="">Všichni řidiči</option></select>
+            </label>
+            <label>Období
+              <select name="preset">
+                <option value="day">Den</option>
+                <option value="week">Týden</option>
+                <option value="month" selected>Měsíc</option>
+                <option value="custom">Vlastní období</option>
+              </select>
+            </label>
+            <label>Od <input type="datetime-local" name="from"></label>
+            <label>Do <input type="datetime-local" name="to"></label>
+            <button type="submit">Zobrazit</button>
+            <button type="button" class="secondary" id="owner-revenues-csv">Export CSV</button>
+            <button type="button" class="secondary" id="owner-revenues-pdf">Export PDF</button>
+          </form>
+          <p id="owner-revenues-status" class="message" role="status"></p>
+          <div id="owner-revenues-summary" class="financial-summary-grid"></div>
+          <div id="owner-revenues-drivers" class="financial-detail-table"></div>
+          <div id="owner-revenues-rides" class="financial-detail-table"></div>
+          <section class="owner-workspace-card" aria-labelledby="owner-revenue-handover-title">
+            <h3 id="owner-revenue-handover-title">Evidovat předání hotovosti</h3>
+            <form id="owner-revenue-handover-form" class="day-availability">
+              <label>Řidič <select name="driver" required></select></label>
+              <label>Přebírá
+                <select name="recipient" required>
+                  <option value="">Vyberte</option>
+                  <option>Pavel Koblížek (majitel)</option>
+                  <option>Pavel Koblížek st.</option>
+                  <option>Hana Hublová</option>
+                </select>
+              </label>
+              <div id="owner-revenue-handover-rides"></div>
+              <button type="submit">Potvrdit předání</button>
+            </form>
+            <p id="owner-revenue-handover-status" class="message" role="status"></p>
+          </section>
+          <section class="owner-workspace-card" aria-labelledby="owner-revenue-reward-title">
+            <h3 id="owner-revenue-reward-title">Odměňování řidiče</h3>
+            <form id="owner-revenue-reward-form" class="day-availability">
+              <label>Řidič <select name="driver" required></select></label>
+              <label>Způsob
+                <select name="kind">
+                  <option value="none">Nastaveno není / bez výpočtu odměny</option>
+                  <option value="percent">Procento z celkové tržby</option>
+                  <option value="fixed">Pevná částka za dokončenou jízdu</option>
+                </select>
+              </label>
+              <label>Hodnota <input type="number" name="value" min="0" max="50000" value="0" required></label>
+              <button type="submit">Uložit nastavení</button>
+            </form>
+            <p id="owner-revenue-reward-status" class="message" role="status"></p>
+          </section>
+        </section>
         <section id="owner-discounts-panel" class="owner-workspace-card" aria-labelledby="owner-discounts-title" hidden>
           <div class="account"><h2 id="owner-discounts-title">Slevové akce a kupóny</h2><button type="button" class="secondary" id="refresh-owner-discounts">Obnovit</button></div>
           <form id="owner-discount-form" class="day-availability">
@@ -258,7 +339,7 @@
           <p>Souhrn je načítán bezpečně z hlavní aplikace. Tržby zahrnují dokončené jízdy; přijaté platby za poukazy a dobití jsou zálohy, ne další tržba za jízdu.</p>
           <details>
             <summary>Archiv obchodních podmínek</summary>
-            <p><a href="/vop-predchozi.pdf" target="_blank" rel="noreferrer">Dosavadní podmínky zákaznické aplikace (PDF)</a></p>
+            <p><a href="/vop-predchozi.pdf" target="_blank" rel="noreferrer">Předchozí podmínky zákaznické aplikace (PDF)</a></p>
             <p>Zveřejnění této verze v aplikaci bylo ověřeno dne 22. 12. 2026.</p>
             <p>Začátek i konec zveřejnění: nezjištěno. Původní systém tato data neevidoval; pro určení období je nutné ověřit historii nasazení.</p>
           </details>

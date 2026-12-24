@@ -121,6 +121,15 @@ Dispečink má vlastní ikonu v záložce i pro zástupce na ploše. Na telefonu
 
 ### Finanční přehled majitele
 
+Sekce **Tržby řidičů** nabízí denní, týdenní, měsíční a vlastní období.
+Majitel vidí souhrn podle řidiče i detail dokončených jízd, rozdělení hotovosti,
+GP webpay, kreditu a kombinovaných plateb, storna, refundace, opravy, odevzdanou
+hotovost a zbývající částku. Lze evidovat předání hotovosti a nastavit odměnu
+procentem z tržby nebo pevnou částkou za dokončenou jízdu. Nastavení odměny
+nezpracovává žádnou výplatu. Řidič má v dispečinku vlastní přehled pouze svých
+jízd a nevidí nastavení ani úplné přehledy ostatních řidičů. CSV a PDF exportují
+pouze zvolenou evidenci období.
+
 V části **Majitel → Dárkové poukazy** je jednoduchý přehled všech poukazů: každý má vlastní řádek s číslem, skutečným datem vydání a údajem, zda byl uplatněn jako kredit. Čekající nákup je označen jako nevydaný; neúplná nebo rozporná historie uplatnění je označena jako nedostupná. Připsání kreditu neznamená jeho následné vyčerpání.
 
 V účtu **Majitel** otevřete **Finanční přehled**. Souhrn a podsekce **Peněženky**, **Poukazy**, **Platby** a **Transakce** načítají aktuální záznamy z databáze hlavní aplikace. Filtry umožňují omezit období, zákazníka, typ a stav; aktuální přehled lze stáhnout jako CSV. Peněženkové zůstatky, rezervace a spotřebovaný kredit se zobrazují odděleně od skutečně přijatých hotovostních a kartových plateb a od dosud neuplatněných poukazů. Ve stejné sekci lze upravovat částky nabízené jako předvolby nákupu poukazů; web a zákaznická aplikace je načítají z hlavní aplikace.

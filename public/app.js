@@ -5,6 +5,7 @@ import { dispatchBases } from './dispatch-bases.js';
 import { filterWalletsByStatus, summarizeWallets, walletDisplayValue, walletStatusLabel } from './wallets.js';
 import { cancelPaidVoucher, correctFreeVoucherRecipient, csvText, customerVouchers, customerVoucherSummary, exactWalletTransactions, filterVouchers, freeVoucherDeliveryTarget, loadLinkedVouchers, resendFreeVoucher, sendFreeVoucher, summarizeVouchers, voucherCsvColumns, voucherDetails, voucherExportRows, voucherOverviewRows, voucherRedemptions, voucherStateLabel } from './finance-vouchers.js';
 import { downloadVoucherJpeg } from './voucher-image.js';
+import { driverRevenueCsv, revenuePeriodPreset } from './driver-revenues.js';
 
 const byId = (id) => document.getElementById(id);
 for (const input of document.querySelectorAll('input[name="pickup"], input[name="destination"]')) {
@@ -1712,15 +1713,21 @@ prioritySaveButton.addEventListener('click', async () => {
 function setDriverWorkspace(workspace) {
   driverWorkspace = workspace;
   const rides = workspace === 'rides';
+  const shifts = workspace === 'shifts';
+  const revenues = workspace === 'revenues';
   byId('driver-rides-tab').setAttribute('aria-pressed', String(rides));
-  byId('driver-shifts-tab').setAttribute('aria-pressed', String(!rides));
+  byId('driver-shifts-tab').setAttribute('aria-pressed', String(shifts));
+  byId('driver-revenues-tab').setAttribute('aria-pressed', String(revenues));
   byId('driver-rides-panel').hidden = !rides;
-  byId('driver-shifts-panel').hidden = rides;
-  byId('driver-month-summary').hidden = rides;
-  byId('driver-calendar-heading').textContent = rides ? 'Přehled jízd v kalendáři' : 'Zadávání směn';
+  byId('driver-shifts-panel').hidden = !shifts;
+  byId('driver-revenues-panel').hidden = !revenues;
+  byId('driver-month-summary').hidden = !rides;
+  byId('driver-calendar-heading').textContent = rides ? 'Přehled jízd v kalendáři'
+    : shifts ? 'Zadávání směn' : 'Moje tržby';
   if (user?.role === 'driver') {
     void driverShiftOverview.refresh();
-    if (!rides) void driverMonthSummary.refresh();
+    if (shifts) void driverMonthSummary.refresh();
+    if (revenues) void loadDriverRevenues();
   }
   else driverShiftOverview.render();
 }
@@ -1730,18 +1737,21 @@ function setOwnerWorkspace(workspace) {
   const shifts = workspace === 'shifts';
   const assignments = workspace === 'assignments';
   const financial = workspace === 'financial';
+  const revenues = workspace === 'revenues';
   const discounts = workspace === 'discounts';
   const vouchers = workspace === 'vouchers';
   byId('owner-shifts-tab').setAttribute('aria-pressed', String(shifts));
   byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
   byId('owner-assignments-tab').setAttribute('aria-pressed', String(assignments));
   byId('owner-financial-tab').setAttribute('aria-pressed', String(financial));
+  byId('owner-revenues-tab').setAttribute('aria-pressed', String(revenues));
   byId('owner-discounts-tab').setAttribute('aria-pressed', String(discounts));
   byId('owner-vouchers-tab').setAttribute('aria-pressed', String(vouchers));
   byId('owner-shifts-panel').hidden = !shifts;
   byId('owner-calendar-panel').hidden = !bookings;
   byId('owner-assignments-panel').hidden = !assignments;
   byId('owner-financial-panel').hidden = !financial;
+  byId('owner-revenues-panel').hidden = !revenues;
   byId('owner-discounts-panel').hidden = !discounts;
   byId('owner-vouchers-panel').hidden = !vouchers;
 }
@@ -1758,6 +1768,187 @@ function localDateTimeIso(value) {
   if (!value) return null;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+}
+
+function applyRevenuePreset(form, preset, now = new Date()) {
+  if (preset === 'custom') return;
+  const values = revenuePeriodPreset(preset, now);
+  form.elements.from.value = values.from;
+  form.elements.to.value = values.to;
+}
+
+function revenueQuery(form) {
+  const data = new FormData(form);
+  const query = new URLSearchParams();
+  for (const key of ['driver']) {
+    const value = String(data.get(key) ?? '').trim();
+    if (value) query.set(key, value);
+  }
+  const preset = String(data.get('preset') ?? 'month');
+  const from = preset === 'custom' ? String(data.get('from') ?? '').trim() : String(data.get('from') ?? '').trim();
+  const to = preset === 'custom' ? String(data.get('to') ?? '').trim() : String(data.get('to') ?? '').trim();
+  if (from) query.set('from', new Date(from).toISOString());
+  if (to) query.set('to', new Date(to).toISOString());
+  return query.toString();
+}
+
+function downloadRevenueCsv(report, suffix) {
+  const blob = new Blob([driverRevenueCsv(report)], { type: 'text/csv;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `trzby-ridicu-${suffix}.csv`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function revenueSummaryCards(root, summary) {
+  root.replaceChildren();
+  const cards = [
+    ['Dokončené jízdy', summary.completedRides, false],
+    ['Celková tržba', summary.revenueCzk, true],
+    ['Hotově', summary.cashCzk, true],
+    ['Online GP webpay', summary.onlineCzk, true],
+    ['Kredit', summary.walletCzk, true],
+    ['Kombinované platby', summary.combinedCzk, true],
+    ['Storna', summary.cancelledRides, false],
+    ['Refundace', summary.refundCzk, true],
+    ['Opravy', summary.correctionCzk, true],
+    ['Hotovost k odevzdání', summary.cashDueCzk, true],
+    ['Již odevzdáno', summary.handedCzk, true],
+    ['Zbývá vyúčtovat', summary.remainingCashCzk, true],
+  ];
+  for (const [label, value, money] of cards) {
+    const card = document.createElement('article');
+    card.className = 'financial-summary-card';
+    const name = document.createElement('span');
+    const amount = document.createElement('strong');
+    name.textContent = label;
+    amount.textContent = `${Number(value || 0).toLocaleString('cs-CZ')}${money ? ' Kč' : ''}`;
+    card.append(name, amount);
+    root.append(card);
+  }
+}
+
+let ownerRevenueReport = null;
+let driverRevenueReport = null;
+
+async function loadDriverRevenues() {
+  const version = accountVersion;
+  const form = byId('driver-revenues-filters');
+  if (!form.elements.from.value) applyRevenuePreset(form, form.elements.preset.value);
+  const root = byId('driver-revenues-summary');
+  message('driver-revenues-status', 'Načítám moje tržby…');
+  try {
+    const query = revenueQuery(form);
+    const report = await api(`driver-revenues${query ? `?${query}` : ''}`);
+    if (version !== accountVersion || user?.role !== 'driver') return;
+    driverRevenueReport = report;
+    revenueSummaryCards(root, report.summary);
+    appendFinancialTable(byId('driver-revenues-rides'), 'Moje dokončené jízdy', report.rides, [
+      ['completedAt', 'Dokončeno'], ['number', 'Číslo objednávky'], ['pickup', 'Odkud'], ['destination', 'Kam'],
+      ['revenueCzk', 'Cena'], ['cashCzk', 'Hotově'], ['onlineCzk', 'GP webpay'], ['walletCzk', 'Kredit'],
+      ['combined', 'Kombinovaná'], ['refundCzk', 'Refundace'], ['correctionCzk', 'Oprava'],
+    ], 'V tomto období nemáte dokončené jízdy.');
+    message('driver-revenues-status');
+  } catch (error) {
+    if (version === accountVersion) accountError('driver-revenues-status', error, version);
+  }
+}
+
+async function loadOwnerRevenues() {
+  const version = accountVersion;
+  const form = byId('owner-revenues-filters');
+  if (!form.elements.from.value) applyRevenuePreset(form, form.elements.preset.value);
+  message('owner-revenues-status', 'Načítám tržby řidičů…');
+  try {
+    const query = revenueQuery(form);
+    const report = await api(`dispatch-staff/financial/driver-revenues${query ? `?${query}` : ''}`);
+    if (version !== accountVersion || user?.role !== 'owner') return;
+    ownerRevenueReport = report;
+    revenueSummaryCards(byId('owner-revenues-summary'), report.summary);
+    const byDriver = new Map();
+    for (const ride of report.rides) {
+      const id = ride.driverId || 'unassigned';
+      const row = byDriver.get(id) || { driverId: id,
+        driverName: report.drivers.find((driver) => driver.id === id)?.name ?? (id === 'unassigned' ? 'K přiřazení' : 'Neznámý řidič'),
+        rides: 0, revenueCzk: 0, cashCzk: 0, onlineCzk: 0, walletCzk: 0,
+        combinedCzk: 0, refundCzk: 0, correctionCzk: 0 };
+      row.rides += 1;
+      row.revenueCzk += ride.revenueCzk;
+      row.cashCzk += ride.cashCzk;
+      row.onlineCzk += ride.onlineCzk;
+      row.walletCzk += ride.walletCzk;
+      if (ride.combined) row.combinedCzk += ride.revenueCzk;
+      row.refundCzk += ride.refundCzk;
+      row.correctionCzk += ride.correctionCzk;
+      byDriver.set(id, row);
+    }
+    const handovers = new Map();
+    for (const handover of report.handovers) {
+      handovers.set(handover.driverId, (handovers.get(handover.driverId) || 0) + handover.amountCzk);
+    }
+    const driverRows = [...byDriver.values()].map((row) => ({
+      ...row,
+      handedCzk: handovers.get(row.driverId) || 0,
+      remainingCzk: Math.max(0, row.cashCzk - (handovers.get(row.driverId) || 0)),
+    }));
+    appendFinancialTable(byId('owner-revenues-drivers'), 'Souhrn podle řidiče', driverRows, [
+      ['driverName', 'Řidič'], ['rides', 'Dokončené jízdy'], ['revenueCzk', 'Celková tržba'],
+      ['cashCzk', 'Hotově'], ['onlineCzk', 'GP webpay'], ['walletCzk', 'Kredit'],
+      ['combinedCzk', 'Kombinované platby'], ['refundCzk', 'Refundace'], ['correctionCzk', 'Opravy'],
+      ['handedCzk', 'Již odevzdáno'], ['remainingCzk', 'Zbývá k vyúčtování'],
+    ], 'V tomto období nebyly dokončené jízdy.');
+    appendFinancialTable(byId('owner-revenues-rides'), 'Detail dokončených jízd', report.rides, [
+      ['completedAt', 'Dokončeno'], ['number', 'Číslo objednávky'], ['driverId', 'ID řidiče'], ['pickup', 'Odkud'], ['destination', 'Kam'],
+      ['revenueCzk', 'Cena'], ['cashCzk', 'Hotově'], ['onlineCzk', 'GP webpay'], ['walletCzk', 'Kredit'],
+      ['combined', 'Kombinovaná'], ['refundCzk', 'Refundace'], ['correctionCzk', 'Oprava'], ['requiresReview', 'Prověřit'],
+    ], 'V tomto období nebyly dokončené jízdy.');
+
+    const filter = byId('owner-revenues-filters').elements.driver;
+    const handoverDriver = byId('owner-revenue-handover-form').elements.driver;
+    const rewardDriver = byId('owner-revenue-reward-form').elements.driver;
+    for (const select of [filter, handoverDriver, rewardDriver]) {
+      const selected = select.value;
+      for (const option of [...select.options]) if (option.dataset.dynamic === 'true') option.remove();
+      for (const driver of report.drivers) {
+        const option = document.createElement('option');
+        option.dataset.dynamic = 'true';
+        option.value = driver.id;
+        option.textContent = driver.name;
+        select.append(option);
+      }
+      if ([...select.options].some((option) => option.value === selected)) select.value = selected;
+    }
+    renderHandoverPending(report);
+    message('owner-revenues-status');
+  } catch (error) {
+    if (version === accountVersion) accountError('owner-revenues-status', error, version);
+  }
+}
+
+function renderHandoverPending(report) {
+  const root = byId('owner-revenue-handover-rides');
+  root.replaceChildren();
+  const selectedDriver = byId('owner-revenue-handover-form').elements.driver.value;
+  const pending = (report.handoverPending || []).filter((ride) => !selectedDriver || ride.driverId === selectedDriver);
+  if (!pending.length) {
+    const empty = document.createElement('p');
+    empty.textContent = 'Žádné neodevzdané hotovostní jízdy pro zvoleného řidiče.';
+    root.append(empty);
+    return;
+  }
+  for (const ride of pending) {
+    const label = document.createElement('label');
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.name = 'ride';
+    checkbox.value = ride.id;
+    checkbox.dataset.amount = String(ride.amountCzk);
+    checkbox.checked = true;
+    label.append(checkbox, document.createTextNode(` ${ride.id} · ${ride.amountCzk.toLocaleString('cs-CZ')} Kč · ${ride.pickup} → ${ride.destination}`));
+    root.append(label);
+  }
 }
 
 async function loadOwnerDiscounts() {
@@ -2861,8 +3052,83 @@ byId('owner-vouchers-tab').addEventListener('click', () => {
   setOwnerWorkspace('vouchers');
   void loadOwnerPromotionalVouchers();
 });
+byId('owner-revenues-tab').addEventListener('click', () => {
+  setOwnerWorkspace('revenues');
+  void loadOwnerRevenues();
+});
+byId('driver-revenues-tab').addEventListener('click', () => setDriverWorkspace('revenues'));
 byId('refresh-owner-discounts').addEventListener('click', () => void loadOwnerDiscounts());
 byId('refresh-owner-vouchers').addEventListener('click', () => void loadOwnerPromotionalVouchers());
+byId('refresh-owner-revenues').addEventListener('click', () => void loadOwnerRevenues());
+byId('refresh-driver-revenues').addEventListener('click', () => void loadDriverRevenues());
+for (const id of ['owner-revenues-filters', 'driver-revenues-filters']) {
+  const form = byId(id);
+  form.elements.preset.addEventListener('change', () => {
+    if (form.elements.preset.value !== 'custom') applyRevenuePreset(form, form.elements.preset.value);
+  });
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void (id === 'owner-revenues-filters' ? loadOwnerRevenues() : loadDriverRevenues());
+  });
+}
+byId('owner-revenues-csv').addEventListener('click', () => {
+  if (!ownerRevenueReport) return;
+  downloadRevenueCsv(ownerRevenueReport, 'ridicu');
+});
+byId('driver-revenues-csv').addEventListener('click', () => {
+  if (!driverRevenueReport) return;
+  downloadRevenueCsv(driverRevenueReport, 'ridice');
+});
+byId('owner-revenues-pdf').addEventListener('click', () => {
+  const query = revenueQuery(byId('owner-revenues-filters'));
+  window.open(`/api/dispatch-staff/financial/driver-revenues/pdf${query ? `?${query}` : ''}`, '_blank', 'noopener');
+});
+byId('driver-revenues-pdf').addEventListener('click', () => {
+  const query = revenueQuery(byId('driver-revenues-filters'));
+  window.open(`/api/driver-revenues/pdf${query ? `?${query}` : ''}`, '_blank', 'noopener');
+});
+byId('owner-revenue-handover-form').elements.driver.addEventListener('change', () => {
+  if (ownerRevenueReport) renderHandoverPending(ownerRevenueReport);
+});
+byId('owner-revenue-reward-form').elements.driver.addEventListener('change', () => {
+  if (!ownerRevenueReport) return;
+  const driver = ownerRevenueReport.drivers.find((item) =>
+    item.id === byId('owner-revenue-reward-form').elements.driver.value);
+  if (!driver) return;
+  byId('owner-revenue-reward-form').elements.kind.value = driver.setting?.kind ?? 'none';
+  byId('owner-revenue-reward-form').elements.value.value = driver.setting?.value ?? 0;
+});
+byId('owner-revenue-handover-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void withButton(event.submitter, async () => {
+    const form = byId('owner-revenue-handover-form');
+    const checked = [...form.querySelectorAll('input[name="ride"]:checked')];
+    if (!checked.length) throw new Error('Vyberte alespoň jednu hotovostní jízdu.');
+    const rides = checked.map((input) => ({ id: input.value, amountCzk: Number(input.dataset.amount) }));
+    await api('dispatch-staff/financial/driver-revenues/cash-handover', 'POST', {
+      driverId: form.elements.driver.value,
+      recipient: form.elements.recipient.value,
+      rides,
+    });
+    message('owner-revenue-handover-status', 'Předání hotovosti bylo zaznamenáno.');
+    await loadOwnerRevenues();
+  });
+});
+byId('owner-revenue-reward-form').addEventListener('submit', (event) => {
+  event.preventDefault();
+  void withButton(event.submitter, async () => {
+    const form = byId('owner-revenue-reward-form');
+    const result = await api(
+      `dispatch-staff/financial/driver-revenues/${encodeURIComponent(form.elements.driver.value)}/settings`,
+      'PUT',
+      { kind: form.elements.kind.value, value: Number(form.elements.value.value) },
+    );
+    message('owner-revenue-reward-status',
+      result.setting.kind === 'none' ? 'Automatická odměna je vypnutá.'
+        : `Nastavení odměny bylo uložené; výplata se neprovádí automaticky.`);
+    await loadOwnerRevenues();
+  });
+});
 byId('owner-discount-cancel').addEventListener('click', () => {
   const form = byId('owner-discount-form');
   form.reset();

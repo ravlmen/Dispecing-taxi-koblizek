@@ -18,6 +18,7 @@ const assets = new Map([
   ['/app.js', ['app.js', 'text/javascript']],
   ['/wallets.js', ['wallets.js', 'text/javascript']],
   ['/finance-vouchers.js', ['finance-vouchers.js', 'text/javascript']],
+  ['/driver-revenues.js', ['driver-revenues.js', 'text/javascript']],
   ['/voucher-image.js', ['voucher-image.js', 'text/javascript']],
   ['/calendar.js', ['calendar.js', 'text/javascript']],
   ['/shift-calendar.js', ['shift-calendar.js', 'text/javascript']],
@@ -738,6 +739,32 @@ export function createApp(filename, accounts, publicUrl = null, {
         }
         case 'GET /api/session':
           return send(res, 200, { user, managedStaff: Boolean(staff) });
+        case 'GET /api/driver-revenues': {
+          requireRole(user, 'driver');
+          if (!staff) throw new HttpError(503, 'Řidičský přehled tržeb vyžaduje propojení s hlavní aplikací.');
+          const params = new URLSearchParams(query);
+          params.set('driver', user.username);
+          const upstream = await staff.request('GET', '/api/dispatch-staff/financial/driver-revenues', undefined, params.toString());
+          if (!upstream.ok) {
+            const body = await upstream.json();
+            throw new HttpError(upstream.status >= 500 ? 502 : upstream.status, body.error || 'Přehled tržeb se nepodařilo načíst.');
+          }
+          return send(res, 200, await upstream.json());
+        }
+        case 'GET /api/driver-revenues/pdf': {
+          requireRole(user, 'driver');
+          if (!staff) throw new HttpError(503, 'PDF tržeb vyžaduje propojení s hlavní aplikací.');
+          const params = new URLSearchParams(query);
+          params.set('driver', user.username);
+          const upstream = await staff.request('GET', '/api/dispatch-staff/financial/driver-revenues/pdf', undefined, params.toString());
+          if (!upstream.ok) throw new HttpError(upstream.status >= 500 ? 502 : upstream.status, 'PDF tržeb se nepodařilo vytvořit.');
+          res.writeHead(upstream.status, {
+            'Content-Type': 'application/pdf',
+            'Cache-Control': 'private, no-store',
+            'Content-Disposition': upstream.headers.get('content-disposition') || 'attachment; filename="trzby-ridice.pdf"',
+          });
+          return res.end(Buffer.from(await upstream.arrayBuffer()));
+        }
         case 'POST /api/login': {
           const { username, code } = await readJson(req);
           const legacyAccount = accounts.get(username);
