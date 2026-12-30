@@ -57,6 +57,9 @@ const financialDriverRevenueRoute = (method, path) =>
 const financialVoucherDeliveryRoute = (method, path) =>
   (method === 'PUT' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:email|delivery-recipient)$/.test(path))
   || (method === 'POST' && /^\/api\/dispatch-staff\/financial\/vouchers\/[^/]+\/(?:resend|send|cancel)$/.test(path));
+const eetRoute = (method, path) =>
+  (method === 'GET' && ['/api/dispatch-staff/eet/status', '/api/dispatch-staff/eet/events'].includes(path))
+  || (method === 'POST' && /^\/api\/dispatch-staff\/eet\/events\/[a-f0-9-]{36}\/(?:retry|corrections)$/.test(path));
 
 export function createStaffClient(base, key) {
   const url = new URL(base);
@@ -70,6 +73,7 @@ export function createStaffClient(base, key) {
     || financialPaymentRoute(method, path)
     || financialDriverRevenueRoute(method, path)
     || financialVoucherDeliveryRoute(method, path)
+    || eetRoute(method, path)
     || financialRoutes.has(`${method} ${path}`)
     || (method === 'GET' && (staticRoutes.test(path) || mapTiles.test(path)));
   const request = (method, path, body, query) => {
@@ -80,7 +84,9 @@ export function createStaffClient(base, key) {
     }
     const target = new URL(path, url);
     if (path === '/api/driver/shifts' || path === '/api/places/suggest'
-        || path.startsWith('/api/dispatch-staff/financial/')) target.search = query ?? '';
+        || path.startsWith('/api/dispatch-staff/financial/') || path.startsWith('/api/dispatch-staff/eet/')) {
+      target.search = query ?? '';
+    }
     return fetch(target, {
       method, redirect: 'error', signal: AbortSignal.timeout(path === '/api/dispatch-staff/route-plan' ? 60000 : 10000),
       headers: {

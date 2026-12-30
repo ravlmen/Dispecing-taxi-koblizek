@@ -28,6 +28,9 @@ let ownerFinancialView = 'wallets';
 let ownerFinancialRows = [];
 let ownerFinancialRequest = 0;
 let ownerFinancialSelection = null;
+let ownerEetRequest = 0;
+let ownerEetPollTimer = null;
+let ownerEetPollInFlight = false;
 let ownerPendingPollTimer = null;
 let ownerPendingPollToken = 0;
 let ownerPendingPollInFlight = false;
@@ -1740,6 +1743,7 @@ function setOwnerWorkspace(workspace) {
   const revenues = workspace === 'revenues';
   const discounts = workspace === 'discounts';
   const vouchers = workspace === 'vouchers';
+  const eet = workspace === 'eet';
   byId('owner-shifts-tab').setAttribute('aria-pressed', String(shifts));
   byId('owner-calendar-tab').setAttribute('aria-pressed', String(bookings));
   byId('owner-assignments-tab').setAttribute('aria-pressed', String(assignments));
@@ -1747,6 +1751,7 @@ function setOwnerWorkspace(workspace) {
   byId('owner-revenues-tab').setAttribute('aria-pressed', String(revenues));
   byId('owner-discounts-tab').setAttribute('aria-pressed', String(discounts));
   byId('owner-vouchers-tab').setAttribute('aria-pressed', String(vouchers));
+  byId('owner-eet-tab').setAttribute('aria-pressed', String(eet));
   byId('owner-shifts-panel').hidden = !shifts;
   byId('owner-calendar-panel').hidden = !bookings;
   byId('owner-assignments-panel').hidden = !assignments;
@@ -1754,6 +1759,277 @@ function setOwnerWorkspace(workspace) {
   byId('owner-revenues-panel').hidden = !revenues;
   byId('owner-discounts-panel').hidden = !discounts;
   byId('owner-vouchers-panel').hidden = !vouchers;
+  byId('owner-eet-panel').hidden = !eet;
+}
+
+const eetEventLabels = {
+  queued: 'Čeká na odeslání',
+  sending: 'Odesílá se',
+  accepted: 'Úspěšně zaevidováno',
+  failed: 'Neúspěšné',
+  rejected: 'Odmítnuté',
+}
+const eetDateTime = (value) => {
+  if (!value || !Number.isFinite(Date.parse(value))) return '—'
+  return new Date(value).toLocaleString('cs-CZ', { timeZone: 'Europe/Prague' })
+}
+
+function eetInfoCard(root, label, value, detail = '') {
+  const card = document.createElement('article')
+  card.className = 'financial-summary-card'
+  const heading = document.createElement('span')
+  const content = document.createElement('strong')
+  heading.textContent = label
+  content.textContent = value
+  card.append(heading, content)
+  if (detail) {
+    const note = document.createElement('span')
+    note.textContent = detail
+    card.append(note)
+  }
+  root.append(card)
+}
+
+function renderOwnerEetOverview(status) {
+  const root = byId('owner-eet-overview')
+  root.replaceChildren()
+  const certificate = status.certificate ?? {}
+  eetInfoCard(root, 'Prostředí', status.environment === 'production' ? 'Produkce' : 'Playground')
+  eetInfoCard(root, 'Odesílání', status.sendingEnabled ? 'Zapnuto' : 'Vypnuto',
+    status.enabled ? 'Konfigurace aktivní' : 'EET_ENABLED je vypnuto')
+  eetInfoCard(root, 'Odesílání do produkce', status.productionEnabled ? 'Povoleno' : 'Zakázáno')
+  eetInfoCard(root, 'Zachycení online plateb', status.captureOnlinePayments ? 'Zapnuto' : 'Vypnuto')
+  eetInfoCard(root, 'Zachycení hotovosti', status.captureCashPayments ? 'Zapnuto' : 'Vypnuto')
+  eetInfoCard(root, 'Evidenční jednotka', status.unitId || 'Není nastavena',
+    `Pokladna: ${status.registerId || 'nenastavena'}`)
+  eetInfoCard(root, 'Certifikát', certificate.ready ? 'Připraven' : 'Není připraven',
+    certificate.expiresAt ? `Platnost do ${eetDateTime(certificate.expiresAt)}` : certificate.error || 'Stav certifikátu není dostupný')
+  for (const [key, label] of [
+    ['queued', 'Čeká'], ['sending', 'Odesílá se'], ['accepted', 'Zaevidováno'],
+    ['failed', 'Neúspěšné'], ['rejected', 'Odmítnuté'],
+  ]) eetInfoCard(root, label, status.counts ? String(status.counts[key] ?? 0) : 'Nedostupné')
+  const warnings = [
+    ...(Array.isArray(status.configurationErrors) ? status.configurationErrors : []),
+    ...(!certificate.ready && certificate.error ? [certificate.error] : []),
+  ]
+  for (const error of [...(status.alerts?.captureErrors ?? []), ...(status.alerts?.volatileCaptureErrors ?? [])]) {
+    warnings.push(`Nezařazená platba ${error.sourceId}, ${error.amountCzk} Kč: ${error.error}`)
+  }
+  if (status.alerts?.overdue) {
+    warnings.push(`U ${status.alerts.overdue} EET událostí uplynula lhůta 48 hodin. Zkontrolujte jejich stav a opakování.`)
+  }
+  if (status.alerts?.notification?.status === 'failed') {
+    warnings.push(`Upozornění majitele se nepodařilo odeslat: ${status.alerts.notification.error}`)
+  }
+  if ((status.alerts?.captureErrorCount ?? 0) > (status.alerts?.captureErrors?.length ?? 0)) {
+    warnings.push(`Dalších nezařazených plateb: ${status.alerts.captureErrorCount - status.alerts.captureErrors.length}.`)
+  }
+  if (certificate.daysRemaining !== null && certificate.daysRemaining <= 0) {
+    warnings.push('Certifikát je po platnosti.')
+  } else if (certificate.warningDays && certificate.daysRemaining !== null) {
+    warnings.push(`Certifikát expiruje za ${certificate.daysRemaining} dní. Zařiďte výměnu včas.`)
+  }
+  if (!status.sendingEnabled) warnings.push(status.environment === 'production' && !status.productionEnabled
+    ? 'Produkční odesílání je bezpečně vypnuté.'
+    : 'Odesílání EET není aktivní.')
+  message('owner-eet-status', [...new Set(warnings)].join(' '))
+  byId('owner-eet-status').classList.toggle('error', warnings.length > 0)
+}
+
+async function checkOwnerEetAlert() {
+  if (user?.role !== 'owner' || ownerEetPollInFlight) return;
+  const version = accountVersion;
+  ownerEetPollInFlight = true;
+  try {
+    const status = await api('dispatch-staff/eet/status');
+    if (version !== accountVersion || user?.role !== 'owner') return;
+    const errors = (status.alerts?.sendErrors ?? 0) + (status.alerts?.captureErrorCount ?? 0)
+      + (status.alerts?.overdue ?? 0)
+      + (status.alerts?.volatileCaptureErrors?.length ?? 0);
+    const configurationIssue = (status.captureCashPayments || status.captureOnlinePayments)
+      && (status.environment !== 'production' || status.configurationErrors?.length || !status.sendingEnabled);
+    const alert = byId('owner-eet-alert');
+    alert.hidden = status.storageReady && errors === 0 && !configurationIssue;
+    alert.textContent = !status.storageReady
+      ? 'Úložiště EET není dostupné. Zkontrolujte evidenci EET a protokoly serveru.'
+      : errors ? `EET: ${errors} chyb evidence nebo odesílání. Podrobnosti najdete v Evidence EET.`
+        : configurationIssue ? 'Zachycení plateb EET je zapnuté, ale odesílání nebo prostředí není připravené. Zkontrolujte Evidence EET.' : '';
+  } catch (error) {
+    if (version !== accountVersion || user?.role !== 'owner') return;
+    const alert = byId('owner-eet-alert');
+    alert.hidden = false;
+    alert.textContent = `Stav EET nelze ověřit: ${error.message}`;
+  } finally {
+    if (version === accountVersion) ownerEetPollInFlight = false;
+  }
+}
+
+function renderOwnerEetEvents(events) {
+  const root = byId('owner-eet-events')
+  root.replaceChildren()
+  if (!events.length) {
+    root.textContent = 'Pro vybraný stav nejsou žádné EET události.'
+    return
+  }
+  const table = document.createElement('table')
+  const head = document.createElement('thead')
+  const headerRow = document.createElement('tr')
+  for (const label of ['Stav', 'Částka', 'Druh / zdroj', 'Vytvořeno / přijato', 'Identifikátory a chyby', 'Akce']) {
+    const cell = document.createElement('th')
+    cell.scope = 'col'
+    cell.textContent = label
+    headerRow.append(cell)
+  }
+  head.append(headerRow)
+  table.append(head)
+  const body = document.createElement('tbody')
+  for (const event of events) {
+    const row = document.createElement('tr')
+    const status = document.createElement('td')
+    status.textContent = eetEventLabels[event.status] ?? event.status
+    const amount = document.createElement('td')
+    amount.textContent = `${Number(event.amountCzk ?? 0).toLocaleString('cs-CZ')} Kč`
+    const source = document.createElement('td')
+    source.textContent = `${event.eventType || '—'} · ${event.sourceType || '—'} ${event.sourceId || ''}`
+    const timestamps = document.createElement('td')
+    timestamps.textContent = `Tržba: ${eetDateTime(event.transactionAt)} · Založeno: ${eetDateTime(event.createdAt)} · Přijato: ${eetDateTime(event.acceptedAt)}`
+    const identifiers = document.createElement('td')
+    const idList = document.createElement('ul')
+    for (const [label, value] of [
+      ['Událost', event.id],
+      ['POK', event.pok],
+      ['Globální ID', event.globalTransactionId],
+      ['Zpráva', event.lastMessageUuid],
+      ['Pořadí', event.sequence],
+      ['Chyba', event.lastError],
+      ['Lhůta 48 hodin překročena', event.overdueAt ? eetDateTime(event.overdueAt) : null],
+      ['Reference opravy', event.correction?.reference],
+      ['Důvod opravy', event.correction?.reason],
+      ['Původní tržba', event.parentEventKey],
+    ]) {
+      if (!value) continue
+      const item = document.createElement('li')
+      item.textContent = `${label}: ${value}`
+      idList.append(item)
+    }
+    const attempts = document.createElement('details')
+    const attemptsSummary = document.createElement('summary')
+    attemptsSummary.textContent = `Pokusy o odeslání (${event.attempts?.length ?? 0})`
+    attempts.append(attemptsSummary)
+    const attemptList = document.createElement('ul')
+    for (const attempt of event.attempts ?? []) {
+      const item = document.createElement('li')
+      item.textContent = [
+        `#${attempt.attempt}: ${attempt.outcome || '—'}`,
+        eetDateTime(attempt.sentAt || attempt.preparedAt),
+        attempt.responseCode ? `kód ${attempt.responseCode}` : '',
+        attempt.error || '',
+      ].filter(Boolean).join(' · ')
+      attemptList.append(item)
+    }
+    attempts.append(attemptList)
+    const attemptsItem = document.createElement('li')
+    attemptsItem.append(attempts)
+    idList.append(attemptsItem)
+    identifiers.append(idList)
+    const actions = document.createElement('td')
+    if (['failed', 'rejected'].includes(event.status)) {
+      const retry = document.createElement('button')
+      retry.type = 'button'
+      retry.className = 'secondary'
+      retry.textContent = 'Bezpečně opakovat'
+      retry.addEventListener('click', async () => {
+        if (!window.confirm('Zařadit tuto neúspěšnou událost k bezpečnému opakování? Úspěšně přijaté události opakovat nelze.')) return
+        retry.disabled = true
+        try {
+          await api(`dispatch-staff/eet/events/${encodeURIComponent(event.id)}/retry`, 'POST', {})
+          message('owner-eet-status', 'Událost byla zařazena k opakování.')
+          void loadOwnerEet()
+        } catch (error) {
+          message('owner-eet-status', error.message, true)
+          retry.disabled = false
+        }
+      })
+      actions.append(retry)
+    }
+    if (event.amountCzk > 0 && !event.parentEventKey
+        && ['ride-cash-payment', 'ride-online-payment', 'scheduled-ride-online-payment'].includes(event.eventType)) {
+      const correction = document.createElement('button')
+      correction.type = 'button'
+      correction.className = 'secondary'
+      correction.textContent = 'Potvrdit opravu EET'
+      correction.addEventListener('click', async () => {
+        const version = accountVersion
+        const value = window.prompt('Zadejte částku opravy v celých Kč. Vrácení peněz je záporné; kladná oprava smí pouze vrátit dřívější snížení.')
+        if (value === null) return
+        const amountCzk = Number(value.trim())
+        if (!value.trim() || !Number.isSafeInteger(amountCzk) || amountCzk === 0) {
+          message('owner-eet-status', 'Zadejte nenulovou celočíselnou částku opravy.', true)
+          return
+        }
+        const reference = window.prompt('Zadejte jednoznačnou referenci skutečné události. Pro opakované zadání použijte stejnou referenci.')
+        if (reference === null) return
+        const reason = window.prompt('Zadejte důvod opravy.')
+        if (reason === null) return
+        const date = window.prompt('Zadejte místní datum a čas skutečné události (RRRR-MM-DDTHH:MM).', localDateTimeValue(new Date().toISOString()))
+        if (date === null) return
+        const occurred = new Date(date)
+        if (!Number.isFinite(occurred.getTime())) {
+          message('owner-eet-status', 'Datum opravy není platné.', true)
+          return
+        }
+        if (!window.confirm(`Potvrzujete, že událost ${reference.trim()} skutečně nastala a chcete zapsat opravu ${amountCzk} Kč? Tato evidence žádné peníze nevrací ani nepřesouvá.`)) return
+        correction.disabled = true
+        try {
+          const result = await api(`dispatch-staff/eet/events/${encodeURIComponent(event.id)}/corrections`, 'POST', {
+            reference: reference.trim(), reason: reason.trim(), amountCzk, confirmedAt: occurred.toISOString(), confirmed: true,
+          })
+          await loadOwnerEet()
+          if (version === accountVersion && user?.role === 'owner') {
+            message('owner-eet-status', result.message, !result.queued)
+          }
+        } catch (error) {
+          message('owner-eet-status', error.message, true)
+          correction.disabled = false
+        }
+      })
+      actions.append(correction)
+    }
+    if (!actions.childNodes.length) actions.textContent = '—'
+    row.append(status, amount, source, timestamps, identifiers, actions)
+    body.append(row)
+  }
+  table.append(body)
+  root.append(table)
+}
+
+async function loadOwnerEet() {
+  const request = ++ownerEetRequest
+  const version = accountVersion
+  message('owner-eet-status', 'Načítám stav evidence EET…')
+  byId('owner-eet-overview').replaceChildren()
+  byId('owner-eet-events').textContent = 'Načítám události…'
+  const statusFilter = byId('owner-eet-filter').value
+  const query = statusFilter ? `?${new URLSearchParams({ status: statusFilter, limit: '100' })}` : '?limit=100'
+  try {
+    const [status, result] = await Promise.allSettled([
+      api('dispatch-staff/eet/status'),
+      api(`dispatch-staff/eet/events${query}`),
+    ])
+    if (request !== ownerEetRequest || version !== accountVersion || user?.role !== 'owner') return
+    if (status.status === 'fulfilled') renderOwnerEetOverview(status.value)
+    else {
+      byId('owner-eet-overview').replaceChildren()
+      message('owner-eet-status', `Stav EET nelze načíst: ${status.reason.message}`, true)
+    }
+    if (result.status === 'fulfilled') renderOwnerEetEvents(result.value.events)
+    else byId('owner-eet-events').textContent = `Události EET nelze načíst: ${result.reason.message}`
+  } catch (error) {
+    if (request !== ownerEetRequest || version !== accountVersion || user?.role !== 'owner') return
+    byId('owner-eet-overview').replaceChildren()
+    byId('owner-eet-events').textContent = 'Přehled EET se nepodařilo načíst.'
+    message('owner-eet-status', error.message, true)
+  }
 }
 
 function localDateTimeValue(value) {
@@ -2943,6 +3219,7 @@ async function submitOwnerFinancialAction(form, endpoint, amountField = null) {
   try {
     const body = Object.fromEntries(new FormData(form));
     if (amountField) body[amountField] = Number(body[amountField]);
+    if (form.id === 'owner-ride-refund-form' && body.occurredAt) body.occurredAt = new Date(body.occurredAt).toISOString();
     const result = await api(endpoint, 'POST', body);
     form.reset();
     message('owner-financial-action-status', result.message ?? 'Finanční akce byla zaevidována.');
@@ -3052,10 +3329,16 @@ byId('owner-vouchers-tab').addEventListener('click', () => {
   setOwnerWorkspace('vouchers');
   void loadOwnerPromotionalVouchers();
 });
+byId('owner-eet-tab').addEventListener('click', () => {
+  setOwnerWorkspace('eet');
+  void loadOwnerEet();
+});
 byId('owner-revenues-tab').addEventListener('click', () => {
   setOwnerWorkspace('revenues');
   void loadOwnerRevenues();
 });
+byId('refresh-owner-eet').addEventListener('click', () => void loadOwnerEet());
+byId('owner-eet-filter').addEventListener('change', () => void loadOwnerEet());
 byId('driver-revenues-tab').addEventListener('click', () => setDriverWorkspace('revenues'));
 byId('refresh-owner-discounts').addEventListener('click', () => void loadOwnerDiscounts());
 byId('refresh-owner-vouchers').addEventListener('click', () => void loadOwnerPromotionalVouchers());
@@ -3334,6 +3617,10 @@ byId('edit-driver-day').addEventListener('click', () => {
 function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   stopOwnerPendingPolling();
   stopDriverShiftApprovalPolling();
+  if (ownerEetPollTimer !== null) clearInterval(ownerEetPollTimer);
+  ownerEetPollTimer = null;
+  ownerEetPollInFlight = false;
+  byId('owner-eet-alert').hidden = true;
   accountVersion += 1;
   user = nextUser;
   sessionReady = true;
@@ -3443,7 +3730,11 @@ function setUser(nextUser, managedStaff = !byId('managed-staff').hidden) {
   message('owner-shift-calendar-status');
   message('owner-booking-calendar-status');
   message('phone-status');
-  if (user?.role === 'owner') startOwnerPendingPolling();
+  if (user?.role === 'owner') {
+    startOwnerPendingPolling();
+    void checkOwnerEetAlert();
+    ownerEetPollTimer = setInterval(() => void checkOwnerEetAlert(), 30000);
+  }
   if (user?.role === 'driver') startDriverShiftApprovalPolling(user.username);
 }
 

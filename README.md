@@ -154,6 +154,33 @@ Peněženky zobrazují API pole `voucherTrackedConsumptionCzk`, `voucherTrackedR
 
 Ruční vrácení kreditu nejprve rezervujte v dispečinku, proveďte v GP webpay a následně potvrďte referencí skutečně provedeného vrácení. Refundaci jízdy přes GP webpay proveďte nejdříve ručně v platební bráně a až poté ji zaevidujte v dispečinku; evidence sama žádnou platbu ani refundaci neodesílá. K zobrazení finanční administrace je potřeba stávající propojení obou služeb: stejný tajný `TAXI_STAFF_KEY` na obou a `TAXI_STAFF_URL` na dispečinku. Nové proměnné prostředí nejsou potřeba.
 
+### Evidence EET
+
+Majitel vidí stav a pokusy o odeslání na kartě **Evidence EET**. Při otevřeném
+majitelském dispečinku se stav kontroluje každých 30 sekund a chyby se zobrazí
+i mimo kartu. Při závažné chybě aplikace zkouší také push oznámení řidičského
+účtu majitele, nejvýše jednou za hodinu; vyžaduje funkční push službu a přihlášené
+zařízení a doručení není zaručeno. Stav posledního pokusu je v přehledu EET.
+Nové nezařazené platby aplikace zkouší obnovit z trvalého deníku; starší chyby
+bez tohoto deníku vyžadují ruční kontrolu. Po 48 hodinách pokračuje opakování
+dočasných chyb a dispečink zobrazí upozornění; trvalé chyby vyžadují kontrolu.
+Při výpadku všech úložišť chyb
+je upozornění pouze v paměti aplikace do restartu a je nutné prověřit její logy.
+V **Evidence EET** lze u původní tržby potvrdit již provedenou hotovostní
+refundaci nebo jinou opravu. Vrácení se zadává záporně, kladná oprava může
+vrátit pouze dřívější snížení. Uveďte skutečný čas, důvod a jednoznačnou
+referenci; stejnou skutečnou událost vždy označte stejnou referencí. Součet
+oprav nesmí překročit původní tržbu. Evidence žádné peníze nevrací.
+
+Při potvrzení skutečné refundace GP webpay zadejte také datum a čas jejího
+provedení: pro zachycenou původní tržbu se následně vytvoří opravná EET
+událost. Bez času se záznam refundace nezablokuje, ale oprava EET čeká a
+zobrazí upozornění; čas lze doplnit opakovaným potvrzením nebo ruční opravou
+se stejnou referencí. Stávající proces refundace podporuje jednu úplnou nebo
+částečnou zaznamenanou refundaci jízdy. Evidence zůstává vypnutá do schválení.
+Pro propojení se používají stávající `TAXI_STAFF_URL` a `TAXI_STAFF_KEY`.
+Zapnutí evidence a právní rozsah podléhají samostatnému schválení.
+
 ### SMS upozornění rezervací a směn
 
 SMS odesílá přímo server dispečinku přes SMS Connect na SMSbrána.cz, nikoli prohlížeč ani hlavní aplikace. Na dispečinku nastavte `SMSBRANA_LOGIN` a `SMSBRANA_PASSWORD`; volitelně lze nastavit `SMSBRANA_SENDER_ID`. Pro zaměstnanecká čísla musí být zároveň na obou službách nastavené stejné `TAXI_STAFF_KEY` a na dispečinku `TAXI_STAFF_URL` podle předchozího postupu. Hlavní aplikace poskytuje čísla jen přes interní endpoint chráněný tímto klíčem; běžné rozhraní je nezpřístupňuje.

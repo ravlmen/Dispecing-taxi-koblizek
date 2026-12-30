@@ -619,6 +619,7 @@ test('shared staff management is owner-only and calendar login uses the existing
   let version = 0;
   let financialRequests = 0;
   const financialDetailRequests = [];
+  const eetRequests = [];
   let voucherPresetAmountsCzk = [300, 500, 1000, 2000];
   let serviceAreas = { mode: 'nearest', polygons: {} };
   const financialSummary = {
@@ -648,6 +649,22 @@ test('shared staff management is owner-only and calendar login uses the existing
       return res.end(JSON.stringify({ drivers: [
         { username: 'employee-test', smsNotificationsEnabled: true, phones: ['+420777123456'] },
       ] }));
+    }
+    if (req.url.startsWith('/api/dispatch-staff/eet/')) {
+      const body = req.method === 'POST' ? JSON.parse((await Array.fromAsync(req)).join('')) : null;
+      eetRequests.push({ method: req.method, url: req.url, body });
+      if (req.url === '/api/dispatch-staff/eet/status') {
+        return res.end(JSON.stringify({
+          environment: 'playground', unitId: '859733', registerId: 'taxi-app',
+          enabled: true, productionEnabled: false, sendingEnabled: true,
+          configurationErrors: [], certificate: { ready: true, expiresAt: '2027-12-28T00:00:00.000Z', warningDays: null },
+          counts: { queued: 0, sending: 0, accepted: 1, failed: 0, rejected: 0 },
+        }));
+      }
+      if (req.url.startsWith('/api/dispatch-staff/eet/events/')) {
+        return res.end(JSON.stringify({ queued: true }));
+      }
+      return res.end(JSON.stringify({ events: [] }));
     }
     if (req.url === '/api/dispatch-staff/financial/summary') {
       financialRequests++;
@@ -747,6 +764,12 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/settings'), true);
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/payments/123456789012345/reconcile'), true);
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/payments/not-an-order/reconcile'), false);
+  assert.equal(staff.matches('GET', '/api/dispatch-staff/eet/status'), true);
+  assert.equal(staff.matches('GET', '/api/dispatch-staff/eet/events'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/eet/events/123e4567-e89b-42d3-a456-426614174000/retry'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/eet/events/123e4567-e89b-42d3-a456-426614174000/corrections'), true);
+  assert.equal(staff.matches('POST', '/api/dispatch-staff/eet/events/not-a-uuid/retry'), false);
+  assert.equal(staff.matches('PUT', '/api/dispatch-staff/eet/status'), false);
   assert.equal(staff.matches('PUT', '/api/dispatch-staff/financial/vouchers/voucher-1/email'), true);
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/resend'), true);
   assert.equal(staff.matches('POST', '/api/dispatch-staff/financial/vouchers/voucher-1/send'), true);
@@ -773,7 +796,26 @@ test('shared staff management is owner-only and calendar login uses the existing
   assert.equal((await request('/api/financial-summary')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/settings')).status, 401);
   assert.equal((await request('/api/dispatch-staff/financial/wallets')).status, 401);
+  assert.equal((await request('/api/dispatch-staff/eet/status')).status, 401);
   const owner = await login('owner');
+  const eetStatus = await request('/api/dispatch-staff/eet/status', { cookie: owner });
+  assert.equal(eetStatus.status, 200);
+  assert.equal(eetStatus.headers.get('cache-control'), 'private, no-store');
+  assert.equal((await eetStatus.json()).environment, 'playground');
+  const eetEvents = await request('/api/dispatch-staff/eet/events?status=failed', { cookie: owner });
+  assert.equal(eetEvents.status, 200);
+  const eetRetryId = '123e4567-e89b-42d3-a456-426614174000';
+  const eetRetry = await request(`/api/dispatch-staff/eet/events/${eetRetryId}/retry`, {
+    method: 'POST', cookie: owner, body: {},
+  });
+  assert.equal(eetRetry.status, 200);
+  assert.deepEqual(await eetRetry.json(), { queued: true });
+  assert.equal(eetRequests.at(-1).url, `/api/dispatch-staff/eet/events/${eetRetryId}/retry`);
+  const eetCorrectionPath = `/api/dispatch-staff/eet/events/${eetRetryId}/corrections`;
+  const eetCorrectionBody = { reference: 'cash-test', amountCzk: -100, reason: 'vrácení', confirmed: true };
+  assert.equal((await request(eetCorrectionPath, { method: 'POST', body: eetCorrectionBody })).status, 401);
+  assert.equal((await request(eetCorrectionPath, { method: 'POST', cookie: owner, body: eetCorrectionBody })).status, 200);
+  assert.deepEqual(eetRequests.at(-1).body, eetCorrectionBody);
   const previewPath = '/api/dispatch-staff/financial/vouchers/promotional/preview/pdf';
   assert.equal((await request(previewPath, { method: 'POST', body: { valueCzk: 500 } })).status, 401);
   const preview = await request(previewPath, { method: 'POST', cookie: owner, body: { valueCzk: 500 } });
@@ -866,6 +908,7 @@ test('shared staff management is owner-only and calendar login uses the existing
     method: 'POST', body: { username: 'nickname', code: 'shared-test-password' },
   });
   const driver = loginResponse.headers.get('set-cookie').split(';')[0];
+  assert.equal((await request(eetCorrectionPath, { method: 'POST', cookie: driver, body: eetCorrectionBody })).status, 403);
   assert.equal((await request(pdfPath, { cookie: driver })).status, 403);
   assert.equal((await request(receiptPath, { cookie: driver })).status, 403);
   assert.equal((await request(topupReceiptPath, { cookie: driver })).status, 403);

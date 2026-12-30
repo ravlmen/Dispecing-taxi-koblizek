@@ -218,6 +218,7 @@
 
       <div id="owner" hidden>
         <p class="dispatch-eyebrow">Majitelský přehled</p>
+        <p id="owner-eet-alert" class="message error" role="alert" hidden></p>
         <nav class="owner-workspace-nav" aria-label="Majitelský dispečink">
           <button type="button" id="owner-shifts-tab" aria-controls="owner-shifts-panel" aria-pressed="false"><strong>Kalendář směn</strong><small>Směny zaměstnanců podle dne, týdne a měsíce</small></button>
           <button type="button" id="owner-calendar-tab" aria-controls="owner-calendar-panel" aria-pressed="true"><strong>Kalendář rezervací</strong><small>Jízdy, přiřazení řidiči a nepřiřazené rezervace</small></button>
@@ -226,6 +227,7 @@
           <button type="button" id="owner-revenues-tab" aria-controls="owner-revenues-panel" aria-pressed="false"><strong>Tržby řidičů</strong><small>Výkon, platby, storna a hotovost k vyúčtování</small></button>
           <button type="button" id="owner-discounts-tab" aria-controls="owner-discounts-panel" aria-pressed="false"><strong>Slevové akce a kupóny</strong><small>Vytváření a správu marketingových slev</small></button>
           <button type="button" id="owner-vouchers-tab" aria-controls="owner-vouchers-panel" aria-pressed="false"><strong>Dárkové poukazy</strong><small>Ruční generování sérií poukazů</small></button>
+          <button type="button" id="owner-eet-tab" aria-controls="owner-eet-panel" aria-pressed="false"><strong>Evidence EET</strong><small>Stav odesílání, chyby a platnost certifikátu</small></button>
           <div id="managed-staff" hidden>
             <a href="/sprava-tymu#zamestnanci"><strong>Zaměstnanci</strong><small>Účty a přiřazení</small></a>
             <a href="/sprava-tymu#vozidla"><strong>Vozidla</strong><small>Správa vozového parku</small></a>
@@ -330,6 +332,25 @@
           <div id="owner-created-vouchers"></div>
           <p class="message" id="owner-vouchers-status" role="status"></p>
           <div id="owner-vouchers-list" class="financial-detail-table"></div>
+        </section>
+        <section id="owner-eet-panel" class="owner-workspace-card" aria-labelledby="owner-eet-title" hidden>
+          <div class="account"><h2 id="owner-eet-title">Evidence EET</h2><button type="button" class="secondary" id="refresh-owner-eet">Obnovit stav</button></div>
+          <p>Odesílání do EET se řídí bezpečnostní konfigurací zákaznické aplikace. Opakované odeslání je dostupné pouze pro události, které systém označil jako neúspěšné nebo odmítnuté.</p>
+          <p id="owner-eet-status" class="message" role="status" aria-live="polite"></p>
+          <div id="owner-eet-overview" class="financial-summary-grid" aria-live="polite"></div>
+          <div class="day-availability">
+            <label>Stav události
+              <select id="owner-eet-filter">
+                <option value="">Všechny stavy</option>
+                <option value="queued">Čeká na odeslání</option>
+                <option value="sending">Odesílá se</option>
+                <option value="accepted">Úspěšně zaevidováno</option>
+                <option value="failed">Neúspěšné</option>
+                <option value="rejected">Odmítnuté</option>
+              </select>
+            </label>
+          </div>
+          <div id="owner-eet-events" class="financial-detail-table" aria-live="polite"></div>
         </section>
         <section id="owner-financial-panel" class="owner-workspace-card" aria-labelledby="owner-financial-title" hidden>
           <div class="account">
@@ -439,6 +460,7 @@
               <label>ID jízdy <input name="rideId" required maxlength="80"></label>
               <label>Částka Kč <input name="amountCzk" type="number" min="1" step="1" required></label>
               <label>Reference skutečné GP refundace <input name="externalReference" required maxlength="120"></label>
+              <label>Datum a čas provedení GP refundace (pro EET) <input name="occurredAt" type="datetime-local"></label>
               <button type="submit">Zaevidovat GP refundaci</button>
             </form>
             <p class="message" id="owner-financial-action-status" role="status"></p>

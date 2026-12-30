@@ -606,7 +606,9 @@ export function createApp(filename, accounts, publicUrl = null, {
         const disposition = upstream.headers.get('content-disposition');
         const headers = { 'Content-Type': type?.startsWith('image/') || type === 'application/pdf' || type === 'application/zip'
           ? type : `${type ?? 'application/json'}; charset=utf-8` };
-        if (path.startsWith('/api/dispatch-staff/financial/')) headers['Cache-Control'] = 'private, no-store';
+        if (path.startsWith('/api/dispatch-staff/financial/') || path.startsWith('/api/dispatch-staff/eet/')) {
+          headers['Cache-Control'] = 'private, no-store';
+        }
         if (upstream.ok && disposition && /^(inline|attachment); filename="[A-Za-z0-9_.-]+"$/.test(disposition)) {
           headers['Content-Disposition'] = disposition;
         }
